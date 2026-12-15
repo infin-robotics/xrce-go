@@ -39,12 +39,17 @@ const (
 //
 // Representation holds the reference or XML string without its
 // terminating NUL, or the binary octets exactly as received. A binary
-// representation is also decoded into the field for its Kind: Participant,
-// Topic, Group (publisher or subscriber), Writer, Reader or Service
-// (requester or replier). A binary that does not decode sets Invalid
-// instead, and the driver should reply InvalidData. Binary topics and
-// endpoints also fill the TopicName, TypeName, TypeReference and TopicID
-// shortcuts; they are empty otherwise.
+// representation is decoded in the Micro XRCE-DDS form into the field for
+// its Kind: Participant, Topic, Group (publisher or subscriber), Writer,
+// Reader or Service (requester or replier). Binary topics and endpoints
+// also fill the TopicName, TypeName, TypeReference and TopicID shortcuts;
+// they are empty otherwise. A binary that is not in that form sets Invalid
+// instead. A driver that accepts the standard DDS-XRCE 1.0 forms can try
+// [Entity.DecodeStandard]; otherwise it should reply InvalidData.
+//
+// The Annex B examples put a DHEADER with bit 31 set where the sequence
+// length belongs. Such a CREATE is accepted, Invalid, and its
+// Representation starts with that DHEADER, ready for the Delimited framing.
 type Entity struct {
 	Kind, Format                       byte
 	Reuse, Replace                     bool
@@ -60,7 +65,9 @@ type Entity struct {
 	Writer      *WriterBinary
 	Reader      *ReaderBinary
 	Service     *ServiceBinary
-	Invalid     bool // binary representation not decodable for Kind
+	Invalid     bool // binary representation not in the Micro XRCE-DDS form for Kind
+
+	order binary.ByteOrder // of the CREATE submessage
 }
 
 // ReadSpec is the requested stream, data format and optional delivery policy.
@@ -161,9 +168,20 @@ func parseEntity(m submessage, object uint16) (*Entity, error) {
 		return nil, ErrMalformed
 	}
 	e := &Entity{Kind: p[4], Format: p[5], Reuse: m.flags&2 != 0, Replace: m.flags&4 != 0}
-	c := cdr{b: p, order: m.order(), pos: 6}
+	e.order = m.order()
+	c := cdr{b: p, order: e.order, pos: 6}
+	annexB := false
 	if e.Format == Binary {
-		e.Representation = c.octets()
+		// Annex B draws a DHEADER with bit 31 set in place of the sequence
+		// length. No sequence can be that long, so keep it as a DHEADER.
+		n := c.u32()
+		annexB = n>>31 != 0
+		v := c.take(n&^(1<<31), 1)
+		if annexB && c.pos <= len(p) {
+			e.Representation = append(bytes.Clone(p[8:12]), v...)
+		} else {
+			e.Representation = append([]byte{}, v...)
+		}
 	} else {
 		e.Representation = []byte(c.text())
 	}
@@ -175,7 +193,9 @@ func parseEntity(m submessage, object uint16) (*Entity, error) {
 	if !c.done() {
 		return nil, ErrMalformed
 	}
-	if e.Format == Binary {
+	if annexB {
+		e.Invalid = true // not the Micro XRCE-DDS form
+	} else if e.Format == Binary {
 		e.decode(e.Representation, m.order())
 	}
 	return e, nil
