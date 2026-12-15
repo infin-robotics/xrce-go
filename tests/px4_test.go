@@ -19,9 +19,9 @@ import (
 // XRCE submessages and object kinds used below, beyond those in client_test.go.
 const (
 	submessageStatus    = 0x05
-	submessageInfo      = 0x06
 	submessageWriteData = 0x07
 	submessageReadData  = 0x08
+	submessageAckNack   = 0x0a
 	submessageFragment  = 0x0d
 
 	kindSubscriber = 0x04
