@@ -50,15 +50,17 @@ type sender struct {
 const heartbeatPeriod = 100 * time.Millisecond
 
 // Complete reports the driver's result and returns the STATUS packet to send.
-// Successful reads and writes need no status in this profile (nil packet).
+// A successful read returns a nil packet: its reply is DATA, which this
+// package does not send. Every other result, including a successful write,
+// gets a status. Use [Session.Release] to omit one deliberately.
 // On ErrWindowFull, keep the result and retry after processing an ACKNACK;
 // do not execute the operation again. Other errors invalidate the request.
 func (s *Session) Complete(now time.Time, r Request, result Status) ([]byte, error) {
-	t := r.receipt
-	if t == nil || t.client == nil || t.client != s.client {
-		return nil, ErrRequest
+	t, err := s.take(r)
+	if err != nil {
+		return nil, err
 	}
-	if (t.kind == WriteData || t.kind == ReadData) && result == OK {
+	if t.kind == ReadData && result == OK {
 		t.client = nil
 		return nil, nil
 	}
@@ -85,6 +87,26 @@ func (s *Session) Complete(now time.Time, r Request, result Status) ([]byte, err
 	tx.history = append(tx.history, bytes.Clone(packet))
 	t.client = nil
 	return packet, nil
+}
+
+// Release retires r without a status, for a driver that deliberately leaves
+// it unanswered, such as successful best-effort writes on a high-rate path.
+// The client learns nothing of the result. Release uses no output sequence
+// number, so it cannot fail with ErrWindowFull.
+func (s *Session) Release(r Request) error {
+	t, err := s.take(r)
+	if err == nil {
+		t.client = nil
+	}
+	return err
+}
+
+func (s *Session) take(r Request) (*receipt, error) {
+	t := r.receipt
+	if t == nil || t.client == nil || t.client != s.client {
+		return nil, ErrRequest
+	}
+	return t, nil
 }
 
 // Deadline returns the next time to call [Session.Tick], or zero if idle.
