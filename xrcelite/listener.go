@@ -47,6 +47,7 @@ type Listener struct {
 	stopped   chan struct{} // closed when the receiver has returned
 	closeOnce sync.Once
 	closeErr  error
+	discovery sync.WaitGroup // group sockets being served
 
 	mu     sync.Mutex
 	queue  []Sample // ring of queueCapacity
@@ -54,7 +55,9 @@ type Listener struct {
 	n      int
 	stats  Stats
 	closed bool
-	err    error // net.ErrClosed or the receive failure, whichever came first
+	err    error          // net.ErrClosed or the receive failure, whichever came first
+	peer   netip.Addr     // the pinned client's IP address, once admitted
+	groups []*net.UDPConn // multicast discovery sockets, until err is set
 }
 
 // Listen binds a UDP socket with net.ListenPacket and starts serving it.
@@ -105,6 +108,7 @@ func ListenOn(conn net.PacketConn) (*Listener, error) {
 			l.err = err
 		}
 		l.mu.Unlock()
+		l.leaveGroups()
 	}()
 	return l, nil
 }
@@ -154,8 +158,9 @@ func (l *Listener) Stats() Stats {
 	return l.stats
 }
 
-// Close closes the socket, wakes Next, waits for the receiver to exit and
-// discards queued samples. Further calls return the first call's result.
+// Close closes the socket and any discovery sockets, wakes Next, waits for
+// their goroutines to exit and discards queued samples. Further calls
+// return the first call's result.
 func (l *Listener) Close() error {
 	l.closeOnce.Do(func() {
 		l.mu.Lock()
@@ -166,6 +171,7 @@ func (l *Listener) Close() error {
 		l.mu.Unlock()
 		l.closeErr = l.conn.Close()
 		<-l.stopped
+		l.discovery.Wait()
 		l.mu.Lock()
 		l.stats.DiscardedOnStop += uint64(l.n)
 		clear(l.queue)
@@ -251,6 +257,11 @@ func (r *receiver) datagram(now time.Time, p []byte, from net.Addr) error {
 	if r.peer.IsValid() && ap.Addr() != r.peer.Addr() {
 		return nil
 	}
+	if _, ok := xrce.Discover(p, nil); ok {
+		// Unicast agent discovery needs no session and changes none.
+		reply, _ := xrce.Discover(p, r.l.locators(ap.Addr()))
+		return r.send(from, [][]byte{reply})
+	}
 	if r.peer.IsValid() && (ap != r.peer || r.session.Client().ID == 0) {
 		// Once a client is pinned, only a handshake with its key starts a
 		// session: from a new port after the client restarts, or on the
@@ -293,6 +304,7 @@ func (r *receiver) handle(now time.Time, p []byte, from net.Addr, ap netip.AddrP
 	switch {
 	case out.Change == xrce.Started:
 		r.peer, r.peerAddr, r.key = ap, from, r.session.Client().Key
+		r.l.pin(ap.Addr())
 		r.generation++
 		r.l.record(r.generation, now)
 	case before.ID != 0 && p[0] == before.ID:

@@ -29,6 +29,23 @@
 // port with the same key and session ID is indistinguishable from a retry.
 // The client must recreate its entities in each new generation.
 //
+// # Discovery
+//
+// The listener answers DDS-XRCE agent discovery (a GET_INFO for the agent
+// outside a session, §11.2.4) from any host until a client is admitted,
+// and then only from the pinned IP address. Discovery neither starts nor
+// changes a session. The INFO reply advertises where to create a session:
+// the listener's address, or, when it is bound to all addresses, the local
+// address the system routes to the requester from, with the listener's
+// port. A wildcard address is never advertised, and a loopback address only
+// to a loopback requester. Behind NAT, or with asymmetric routing, the
+// advertised address may not be one the client can reach.
+//
+// Listening does not join a multicast group. [Listener.JoinDiscovery] opts
+// in to multicast discovery, for example on [DiscoveryGroup], the default
+// group 239.255.0.2 and port 7400. Multicast replies follow the same rules
+// and are sent only when there is an address to advertise.
+//
 // # Entities
 //
 // The listener accepts participants in XML or binary form, binary topics,
@@ -54,9 +71,11 @@
 //
 // # Shutdown and errors
 //
-// [Listener.Close] closes the socket, waits for the receiving goroutine to
-// exit and discards the queued samples; Next then returns [net.ErrClosed].
-// If reading from or writing to the socket fails first, the listener stops,
-// and Next returns any queued samples followed by that error. Calling Close
-// discards any remaining samples without replacing the error.
+// [Listener.Close] closes the socket and any discovery sockets, waits for
+// their goroutines to exit and discards the queued samples; Next then
+// returns [net.ErrClosed]. If reading from or writing to the socket fails
+// first, the listener stops, closes its discovery sockets, and Next returns
+// any queued samples followed by that error. Calling Close discards any
+// remaining samples without replacing the error. A failed discovery socket
+// stops answering without stopping the listener.
 package xrcelite
