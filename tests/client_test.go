@@ -359,6 +359,64 @@ func TestSyncSendsTimestampThenFails(t *testing.T) {
 	wantFailure(t, wait(), 1, "time sync: no reply from agent within 300 ms")
 }
 
+// discoveryReply is a session-less INFO carrying the agent configuration
+// and one IPv4 locator, in the client's little-endian layout.
+func discoveryReply(ip net.IP, port uint16) []byte {
+	b := []byte{
+		0x80, streamNone, 0x00, 0x00,
+		0x06, 0x01, 36, 0x00, // INFO, little endian
+		0x00, 0x09, 0xff, 0xfd, // discovery request ID, agent object ID
+		0x00, 0x00, // STATUS_OK
+		0x01, 0x0d, 'X', 'R', 'C', 'E', 0x01, 0x00, 0x0f, 0x0f, 0x00, // agent configuration
+		0x01, 0x0d, 0x00, 0x01, 0x00, 0x00, 0x00, // agent activity, availability 1
+		0x01, 0x00, 0x00, 0x00, // one locator
+		0x01, // medium format
+	}
+	b = append(b, ip.To4()...)
+	b = append(b, 0x00)
+	return binary.LittleEndian.AppendUint16(b, port)
+}
+
+// discover sends to the given endpoint and accepts only a reply naming it.
+// The agent behind a real endpoint is tested elsewhere.
+func TestDiscoverRequiresExactLocator(t *testing.T) {
+	p := newPeer(t)
+	port, _ := strconv.Atoi(p.port())
+	for _, x := range []struct {
+		name   string
+		reply  []byte
+		code   int
+		stderr string
+	}{
+		{"exact", discoveryReply(net.IPv4(127, 0, 0, 1), uint16(port)), 0, ""},
+		{"other port", discoveryReply(net.IPv4(127, 0, 0, 1), uint16(port+1)), 1,
+			fmt.Sprintf("discover: agent at 127.0.0.1:%d reported 127.0.0.1:%d, not its own address", port, port+1)},
+		{"other address", discoveryReply(net.IPv4(127, 0, 0, 2), uint16(port)), 1, "reported 127.0.0.2:"},
+		{"no reply", nil, 1, "discover: no reply from agent at 127.0.0.1:" + p.port() + " after 1 attempt of 300 ms"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			wait := startClient(t, "-a", "1", "-w", "300", "discover", "127.0.0.1", p.port())
+			m, from := p.receive()
+			if m.sessionID != 0x80 || len(m.subs) != 1 || m.subs[0].id != submessageGetInfo || !bytes.Equal(m.subs[0].payload, []byte{0x00, 0x09, 0xff, 0xfd, 0x03, 0x00, 0x00, 0x00}) {
+				t.Fatalf("session 0x%02x submessages %v, want one discovery GET_INFO", m.sessionID, m.subs)
+			}
+			if x.reply != nil {
+				if _, err := p.conn.WriteToUDP(x.reply, from); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := wait()
+			if x.code == 0 {
+				if r.code != 0 || r.stdout != "agent found 127.0.0.1:"+p.port()+"\n" {
+					t.Fatalf("%+v", r)
+				}
+				return
+			}
+			wantFailure(t, r, x.code, x.stderr)
+		})
+	}
+}
+
 func TestInvalidArgumentsAreUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{},

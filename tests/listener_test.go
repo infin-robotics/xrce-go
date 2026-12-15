@@ -65,6 +65,15 @@ func checkPublished(t *testing.T, s xrcelite.Sample, n uint32, generation uint64
 	}
 }
 
+func TestListenerDiscovery(t *testing.T) {
+	l, port := startListener(t)
+	// The C client must find the listener's address and port in INFO.
+	runClient(t, "-w", "2000", "discover", "127.0.0.1", port)
+	if st := l.Stats(); st != (xrcelite.Stats{}) {
+		t.Fatalf("discovery admitted a peer: %+v", st)
+	}
+}
+
 func TestListenerPublish(t *testing.T) {
 	l, port := startListener(t)
 	runClient(t, "-w", "2000", "ping", "127.0.0.1", port)
