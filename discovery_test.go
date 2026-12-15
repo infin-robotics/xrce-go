@@ -101,6 +101,30 @@ func TestDiscoverLeavesOtherPacketsToSession(t *testing.T) {
 	}
 }
 
+func FuzzDiscover(f *testing.F) {
+	for _, seed := range []string{discover, ping, hello, "00000700" + "00000000" + "02000800" + "0102fffd00000001"} {
+		f.Add(wire(seed))
+	}
+	locators := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:8888"), netip.MustParseAddrPort("[::1]:7400")}
+	f.Fuzz(func(t *testing.T, packet []byte) {
+		before := bytes.Clone(packet)
+		got, ok := Discover(packet, locators)
+		if !bytes.Equal(packet, before) {
+			t.Fatal("input mutated")
+		}
+		// A fresh Session answers the same requests, without the locators.
+		var s Session
+		out, err := s.Receive(now, packet)
+		bare, _ := Discover(packet, nil)
+		switch {
+		case ok != (got != nil) || ok && len(got) > 200:
+			t.Fatalf("%x: %x", packet, got)
+		case ok && (err != nil || len(out.Packets) != 1 || !bytes.Equal(out.Packets[0], bare)):
+			t.Fatalf("%x: session %x %v, want %x", packet, out.Packets, err, bare)
+		}
+	})
+}
+
 func TestSessionAnswersInfoMask(t *testing.T) {
 	var s Session
 	// Without locators the session still answers discovery, with an empty address_seq.
