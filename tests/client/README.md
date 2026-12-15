@@ -20,7 +20,7 @@ downloads pinned source archives from GitHub and checks their SHA-256 hashes.
 ## Usage
 
 ```text
-xrce-test-client [options] ping|sync|publish|script HOST PORT
+xrce-test-client [options] ping|discover|sync|publish|script HOST PORT
 
   -r           also set up a data reader and replier (publish only)
   -k KEY       nonzero 32-bit client key (default 0x12345678)
@@ -35,6 +35,11 @@ xrce-test-client [options] ping|sync|publish|script HOST PORT
 
 - `ping` sends a session-less `GET_INFO` and waits `-w` ms for a reply,
   up to `-a` times.
+- `discover` runs the client's unicast agent discovery
+  (`uxr_discovery_agents`) against `HOST:PORT` from its own socket, sending
+  up to `-a` requests `-w` ms apart. It succeeds only when a reply lists
+  exactly `HOST:PORT` as an IPv4 locator, and reports any other locator it
+  received. The build enables the client's discovery profile for this.
 - `sync` creates a session, sends `TIMESTAMP` and waits `-w` ms for a reply,
   then deletes the session.
 - `publish` creates a session, then opens reliable and best-effort streams in
@@ -114,7 +119,8 @@ published count=10
 session deleted
 ```
 
-`ping` prints `ping ok`, and `sync` prints `time synced offset_ns=N`.
+`ping` prints `ping ok`, `discover` prints `agent found HOST:PORT`, and
+`sync` prints `time synced offset_ns=N`.
 
 Each failure writes one line to stderr naming the stage and what the agent
 reported. For example:

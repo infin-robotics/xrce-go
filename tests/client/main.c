@@ -4,6 +4,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <uxr/client/client.h>
+#include <uxr/client/profile/discovery/discovery.h>
+#include <uxr/client/profile/transport/ip/ip.h>
 #include <uxr/client/util/ping.h>
 #include <ucdr/microcdr.h>
 
@@ -43,7 +45,7 @@
 #define PARTICIPANT_NAME "xrce_test_client"
 #define TYPE_NAME "xrce_go::msg::dds_::Sample_"
 
-#define USAGE_LINE "usage: " PROGRAM " [options] ping|sync|publish|script HOST PORT\n"
+#define USAGE_LINE "usage: " PROGRAM " [options] ping|discover|sync|publish|script HOST PORT\n"
 
 static const char usage_text[] =
         USAGE_LINE
@@ -52,6 +54,8 @@ static const char usage_text[] =
         "IPv4 UDP address HOST:PORT.\n"
         "\n"
         "  ping     send session-less GET_INFO pings until the agent replies\n"
+        "  discover discover agents by unicast to HOST:PORT until one reports\n"
+        "           exactly that IPv4 locator\n"
         "  sync     create a session and synchronise time with the agent\n"
         "  publish  create a session, participant, topic, publisher and data writer,\n"
         "           then publish COUNT samples best-effort\n"
@@ -223,8 +227,9 @@ static int parse_options(
     opt->host = argv[optind + 1];
     opt->port = argv[optind + 2];
 
-    if (strcmp(opt->command, "ping") != 0 && strcmp(opt->command, "sync") != 0 &&
-            strcmp(opt->command, "publish") != 0 && strcmp(opt->command, "script") != 0)
+    if (strcmp(opt->command, "ping") != 0 && strcmp(opt->command, "discover") != 0 &&
+            strcmp(opt->command, "sync") != 0 && strcmp(opt->command, "publish") != 0 &&
+            strcmp(opt->command, "script") != 0)
     {
         return usage_error("unknown command %s", opt->command);
     }
@@ -294,6 +299,90 @@ static int run_ping(
     }
     printf("ping ok\n");
     return EXIT_SUCCESS;
+}
+
+struct discovery
+{
+    TransportLocator want;
+    TransportLocator other; // the latest locator that did not match
+    unsigned others;
+    bool found;
+};
+
+static bool same_locator(
+        const TransportLocator* a,
+        const TransportLocator* b)
+{
+    return a->format == ADDRESS_FORMAT_MEDIUM && b->format == ADDRESS_FORMAT_MEDIUM &&
+           memcmp(a->_.medium_locator.address, b->_.medium_locator.address, 4) == 0 &&
+           a->_.medium_locator.locator_port == b->_.medium_locator.locator_port;
+}
+
+static bool on_agent_found(
+        const TransportLocator* locator,
+        void* args)
+{
+    struct discovery* d = args;
+    if (same_locator(locator, &d->want))
+    {
+        d->found = true;
+        return true;
+    }
+    d->other = *locator;
+    d->others++;
+    return false;
+}
+
+static void describe_locator(
+        const TransportLocator* locator,
+        char* text,
+        size_t size)
+{
+    char ip[INET_ADDRSTRLEN];
+    uint16_t port;
+    uxrIpProtocol protocol;
+    if (locator->format == ADDRESS_FORMAT_MEDIUM && uxr_locator_to_ip(locator, ip, sizeof(ip), &port, &protocol))
+    {
+        snprintf(text, size, "%s:%u", ip, (unsigned) port);
+    }
+    else
+    {
+        snprintf(text, size, "a locator of format %u", (unsigned) locator->format);
+    }
+}
+
+// run_discover succeeds only when an agent reports exactly HOST:PORT.
+static int run_discover(
+        const struct options* opt)
+{
+    struct discovery d = {
+        .found = false
+    };
+    unsigned long port = 0;
+    (void) parse_number(opt->port, 10, 65535, &port); // validated by parse_options
+    if (!uxr_ip_to_locator(opt->host, (uint16_t) port, UXR_IPv4, &d.want))
+    {
+        fail("discover: cannot make a locator for %s:%s", opt->host, opt->port);
+        return EXIT_FAILURE;
+    }
+    uxr_discovery_agents(opt->attempts, opt->timeout_ms, on_agent_found, &d, &d.want, 1);
+    if (d.found)
+    {
+        printf("agent found %s:%s\n", opt->host, opt->port);
+        return EXIT_SUCCESS;
+    }
+    if (d.others > 0)
+    {
+        char other[64];
+        describe_locator(&d.other, other, sizeof(other));
+        fail("discover: agent at %s:%s reported %s, not its own address", opt->host, opt->port, other);
+    }
+    else
+    {
+        fail("discover: no reply from agent at %s:%s after %u attempt%s of %d ms",
+                opt->host, opt->port, opt->attempts, plural(opt->attempts), opt->timeout_ms);
+    }
+    return EXIT_FAILURE;
 }
 
 static int run_sync(
@@ -1028,6 +1117,12 @@ int main(
 
     // Report progress as it happens when stdout is a pipe.
     setvbuf(stdout, NULL, _IOLBF, 0);
+
+    // Discovery opens its own socket.
+    if (strcmp(opt.command, "discover") == 0)
+    {
+        return run_discover(&opt);
+    }
 
     uxrUDPTransport transport;
     if (!uxr_init_udp_transport(&transport, UXR_IPv4, opt.host, opt.port))
