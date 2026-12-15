@@ -143,16 +143,7 @@ func (e *Entity) decode(v []byte, order binary.ByteOrder) {
 		}
 	case Publisher, Subscriber:
 		g := &GroupBinary{Name: optional(c, c.text)}
-		g.QoS = optional(c, func() GroupQoS {
-			var q GroupQoS
-			if c.present() {
-				q.Partitions = c.texts()
-			}
-			if c.present() {
-				q.GroupData = c.octets()
-			}
-			return q
-		})
+		g.QoS = optional(c, c.groupQoS)
 		if c.done() {
 			e.Group = g
 		}
@@ -188,6 +179,17 @@ func (e *Entity) decode(v []byte, order binary.ByteOrder) {
 		}
 	}
 	e.Invalid = !c.done()
+}
+
+func (c *cdr) groupQoS() GroupQoS {
+	var q GroupQoS
+	if c.present() {
+		q.Partitions = c.texts()
+	}
+	if c.present() {
+		q.GroupData = c.octets()
+	}
+	return q
 }
 
 func (c *cdr) endpoint() EndpointQoS {

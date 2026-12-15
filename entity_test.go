@@ -269,7 +269,8 @@ func TestMalformedCreate(t *testing.T) {
 		"xml empty":        "00120035" + "0502" + "0000" + "00000000" + "0023",
 		"trailing octet":   writerXML + "00",
 		"domain unpadded":  "000c0021" + "0101" + "0000" + "03000000" + "616200" + "2a00",
-		"spec annex B.2.2": "aa01ddd1" + "0103" + "0000" + "02000080" + "0000" + "0000",
+		"annex B too long": "aa01ddd1" + "0103" + "0000" + "03000080" + "0000" + "0000",
+		"huge sequence":    "aa01ddd1" + "0103" + "0000" + "ffffff7f" + "0000" + "0000",
 	} {
 		if _, err := decodeCreate(t, 1, v); !errors.Is(err, ErrMalformed) {
 			t.Fatalf("%s: %v", name, err)
