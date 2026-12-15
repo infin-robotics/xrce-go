@@ -212,10 +212,23 @@ func startClient(t *testing.T, args ...string) func() result {
 // Cancel parent to kill the client without sending a session DELETE.
 func startClientContext(t *testing.T, parent context.Context, args ...string) (wait func() result) {
 	t.Helper()
+	return startClientIO(t, parent, nil, nil, args...)
+}
+
+// startClientIO is startClientContext with the client's stdin and, unless
+// nil, its stdout, which result then omits.
+func startClientIO(t *testing.T, parent context.Context, stdin, out *os.File, args ...string) (wait func() result) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, clientPath, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	if out != nil {
+		cmd.Stdout = out
+	}
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		cancel()
