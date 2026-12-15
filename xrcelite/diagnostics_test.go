@@ -1,6 +1,7 @@
 package xrcelite
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -193,20 +194,21 @@ func TestReplyWindowDiagnostics(t *testing.T) {
 	h, ch := diagnosed(t, 512)
 	h.exchange(writePolicyHello)
 	h.drain(ch)
-	// Results are sent after the whole datagram: maxPending wait, the rest
-	// are dropped, then a window's worth is sent.
-	const n, window = maxPending + 3, 16
+	// A single batch can fill both the transmit window and the backlog.
+	const window = 16
+	const accepted = window + maxPending
+	const n = accepted + 3
 	var deletes strings.Builder
 	for i := range n {
 		fmt.Fprintf(&deletes, "03010400%04x0011", i) // unknown participant
 	}
 	h.exchange(reliable(0, deletes.String()))
 	events := h.drain(ch)
-	if len(events) != n+1 || events[n] != (ReplyWindow{Full: true, Pending: maxPending - window}) {
-		t.Fatalf("%d events, last %+v", len(events), events[len(events)-1])
+	if len(events) != n+1 || events[n] != (ReplyWindow{Full: true, Pending: maxPending}) {
+		t.Fatalf("%d events, stats %+v", len(events), h.l.Stats())
 	}
 	st := h.l.Stats()
-	if !st.WindowFull || st.WindowFills != 1 || st.PendingReplies != maxPending-window || st.DroppedReplies != 3 || st.RequestsRejected != n {
+	if !st.WindowFull || st.WindowFills != 1 || st.PendingReplies != maxPending || st.DroppedReplies != 3 || st.RequestsRejected != n {
 		t.Fatalf("stats: %+v", st)
 	}
 
@@ -214,17 +216,32 @@ func TestReplyWindowDiagnostics(t *testing.T) {
 		t.Fatalf("retransmission %x", got)
 	}
 	wantEvents(t, h.drain(ch), SequenceEvent{Kind: xrce.EventAckNack, Stream: 0x80, Seq: 0, Resent: 1})
-	for first := uint16(window); first < maxPending; first += window {
+	for first := uint16(window); first < accepted; first += window {
 		h.exchange(acknack(first, 0))
 	}
 	if st := h.l.Stats(); !st.WindowFull || st.PendingReplies != 0 || st.WindowFills != 1 {
 		t.Fatalf("all sent, last window unacknowledged: %+v", st)
 	}
-	h.exchange(acknack(maxPending, 0))
+	h.exchange(acknack(accepted, 0))
 	wantEvents(t, h.drain(ch), ReplyWindow{Dropped: 3})
 	st = h.l.Stats()
-	if st.WindowFull || st.WindowFills != 1 || st.AckNacks != 1+maxPending/window || st.Retransmissions != 1 {
+	if st.WindowFull || st.WindowFills != 1 || st.AckNacks != 1+accepted/window || st.Retransmissions != 1 {
 		t.Fatalf("stats: %+v", st)
+	}
+}
+
+func TestBestEffortReplyWhileReliableWindowFull(t *testing.T) {
+	h := newHarness(t)
+	h.exchange(writePolicyHello)
+	// Each DELETE needs a status. Leave one waiting for an acknowledgement.
+	const del = "03010400002a0011"
+	h.exchange(reliable(0, strings.Repeat(del, 17)))
+	if st := h.l.Stats(); !st.WindowFull || st.PendingReplies != 1 {
+		t.Fatalf("expected a pending reliable reply: %+v", st)
+	}
+	got := h.exchange("81010000" + del)
+	if len(got) != 1 || !bytes.Equal(got[0], hexBytes("8101000005010600002a00118400")) {
+		t.Fatalf("best-effort DELETE status: %x", got)
 	}
 }
 

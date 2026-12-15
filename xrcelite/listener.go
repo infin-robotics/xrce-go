@@ -520,13 +520,17 @@ func (r *receiver) handle(now time.Time, p []byte, from net.Addr, ap netip.AddrP
 		r.l.update(func(st *Stats) { st.LastPeerPacketAt = now })
 	}
 	r.observe(ap, out) // after a start, so that it reports the new generation
+	if err := r.flush(now); err != nil {
+		return err
+	}
 	for _, req := range out.Requests {
 		status, reason := r.apply(req)
-		r.complete(now, req, status, reason)
+		if err := r.complete(now, req, status, reason); err != nil {
+			return err
+		}
 	}
-	err := r.flush(now)
 	r.publish()
-	return err
+	return nil
 }
 
 // apply executes req and returns its result, with the reason for a refusal.
@@ -658,58 +662,49 @@ func rejection(req xrce.Request, status xrce.Status, reason Reason) RequestRejec
 	return ev
 }
 
-// complete reports a result, keeping statuses in order behind any that are
-// waiting for the client to acknowledge the reliable output window.
-func (r *receiver) complete(now time.Time, req xrce.Request, status xrce.Status, reason Reason) {
-	switch {
-	case status == xrce.OK && req.Kind == xrce.WriteData:
-		// Deliberately unanswered, as Micro XRCE-DDS agents do: a status per
-		// sample would double high-rate traffic and, on a reliable stream,
-		// exhaust the output window. Errors are still reported.
-		_ = r.session.Release(req)
-		return
-	case status == xrce.OK && req.Kind == xrce.ReadData:
-		_, _ = r.session.Complete(now, req, status) // no status to send
-		return
+// Only reliable replies need window space. Let the session choose the
+// output stream before deciding whether a result has to wait.
+func (r *receiver) complete(now time.Time, req xrce.Request, status xrce.Status, reason Reason) error {
+	if status == xrce.OK && req.Kind == xrce.WriteData {
+		// Like Micro XRCE-DDS agents, omit a status per successful sample.
+		return r.session.Release(req)
 	}
-	rejected, dropped := status >= xrce.DDSError, len(r.pending) >= maxPending
-	if rejected || dropped {
-		r.l.update(func(st *Stats) {
-			if rejected {
-				st.RequestsRejected++
-			}
-			if dropped {
-				st.DroppedReplies++
-			}
-		})
+	if status >= xrce.DDSError {
+		r.l.update(func(st *Stats) { st.RequestsRejected++ })
+		if r.l.diag != nil {
+			r.emit(r.now, r.peer, rejection(req, status, reason))
+		}
 	}
-	if rejected && r.l.diag != nil {
-		r.emit(r.now, r.peer, rejection(req, status, reason))
+	c := completion{req, status}
+	if err := r.reply(now, c); err != xrce.ErrWindowFull {
+		return err
 	}
-	if dropped {
+	if len(r.pending) == maxPending {
 		r.dropped++
-		return
+		r.l.update(func(st *Stats) { st.DroppedReplies++ })
+		return r.session.Release(req)
 	}
-	r.pending = append(r.pending, completion{req, status})
+	r.pending = append(r.pending, c)
+	return nil
 }
 
-// flush sends pending statuses until the reliable window is full. Only an
-// acknowledgement from the client frees it; nothing is executed again.
-func (r *receiver) flush(now time.Time) error {
-	for len(r.pending) > 0 {
-		c := r.pending[0]
-		packet, err := r.session.Complete(now, c.req, c.status)
-		if errors.Is(err, xrce.ErrWindowFull) {
-			return nil
-		}
-		r.pending = r.pending[1:]
-		if packet != nil {
-			if err := r.send(r.peerAddr, [][]byte{packet}); err != nil {
-				return err
-			}
-		}
+func (r *receiver) reply(now time.Time, c completion) error {
+	packet, err := r.session.Complete(now, c.req, c.status)
+	if err != nil || packet == nil {
+		return err // a successful READ_DATA has no status packet
 	}
-	r.pending = nil
+	return r.send(r.peerAddr, [][]byte{packet})
+}
+
+// An ACKNACK frees reliable slots. Retry results in order, not operations.
+func (r *receiver) flush(now time.Time) error {
+	for len(r.pending) > 0 && !r.session.WindowFull() {
+		if err := r.reply(now, r.pending[0]); err != nil {
+			return err
+		}
+		r.pending[0] = completion{}
+		r.pending = r.pending[1:]
+	}
 	return nil
 }
 

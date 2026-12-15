@@ -71,9 +71,10 @@
 // their labels and generation when the client reconnects. Queue counters
 // measure local loss only, not datagrams lost in transit.
 //
-// If the client stops acknowledging reliable replies, the listener keeps
-// up to 256 additional operation results pending. Beyond that it continues
-// processing requests but drops further results until space is available.
+// When all 16 reliable reply slots await acknowledgement, the listener
+// queues up to 256 more reliable results. It continues processing requests
+// but drops further reliable results until space is available. Best-effort
+// replies do not wait for reliable acknowledgements.
 //
 // # Observability
 //
