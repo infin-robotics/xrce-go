@@ -10,7 +10,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <inttypes.h>
-#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -26,6 +25,7 @@
 #define STREAM_BUFFER_SIZE (UXR_CONFIG_UDP_TRANSPORT_MTU * STREAM_HISTORY)
 #define SAMPLE_SIZE 16
 #define MAX_TOPIC_LENGTH 255
+#define MAX_COUNT 1000000
 
 #define PARTICIPANT_XML \
     "<dds><participant><rtps><name>xrce_test_client</name></rtps></participant></dds>"
@@ -47,7 +47,7 @@ static const char usage_text[] =
         "options:\n"
         "  -k KEY       nonzero 32-bit client key (default 0x12345678)\n"
         "  -t TOPIC     topic name (default rt/xrce_go/sample)\n"
-        "  -n COUNT     samples to publish; 0 publishes until SIGINT or SIGTERM (default 10)\n"
+        "  -n COUNT     samples to publish, 1-1000000 (default 10)\n"
         "  -i MS        interval between samples (default 10)\n"
         "  -a ATTEMPTS  attempts to ping, create and delete the session, 1-255 (default 3)\n"
         "  -w MS        timeout for each ping attempt, entity status and time sync (default 1000)\n"
@@ -65,15 +65,6 @@ struct options
     uint8_t attempts;
     int timeout_ms;
 };
-
-static volatile sig_atomic_t stop_requested;
-
-static void request_stop(
-        int signal)
-{
-    (void) signal;
-    stop_requested = 1;
-}
 
 static void fail(
         const char* format,
@@ -161,7 +152,7 @@ static int parse_options(
                 opt->topic = optarg;
                 break;
             case 'n':
-                if (!parse_number(optarg, 10, UINT32_MAX, &v))
+                if (!parse_number(optarg, 10, MAX_COUNT, &v) || v == 0)
                 {
                     return usage_error("invalid count %s", optarg);
                 }
@@ -327,15 +318,17 @@ static int run_publish(
     static const char* const names[] = {
         "participant", "topic", "publisher", "datawriter"
     };
-    uint16_t requests[] = {
-        uxr_buffer_create_participant_xml(session, reliable_out, participant_id, 0, PARTICIPANT_XML,
-                UXR_REPLACE),
-        uxr_buffer_create_topic_bin(session, reliable_out, topic_id, participant_id, opt->topic, TYPE_NAME,
-                UXR_REPLACE),
-        uxr_buffer_create_publisher_bin(session, reliable_out, publisher_id, participant_id, UXR_REPLACE),
-        uxr_buffer_create_datawriter_bin(session, reliable_out, datawriter_id, publisher_id, topic_id, qos,
-                UXR_REPLACE),
-    };
+    // Initializer-list evaluation order is unspecified, and each call appends
+    // to the reliable stream, so buffer the requests in separate statements.
+    uint16_t requests[4];
+    requests[0] = uxr_buffer_create_participant_xml(session, reliable_out, participant_id, 0, PARTICIPANT_XML,
+                    UXR_REPLACE);
+    requests[1] = uxr_buffer_create_topic_bin(session, reliable_out, topic_id, participant_id, opt->topic,
+                    TYPE_NAME, UXR_REPLACE);
+    requests[2] = uxr_buffer_create_publisher_bin(session, reliable_out, publisher_id, participant_id,
+                    UXR_REPLACE);
+    requests[3] = uxr_buffer_create_datawriter_bin(session, reliable_out, datawriter_id, publisher_id, topic_id,
+                    qos, UXR_REPLACE);
     for (size_t i = 0; i < 4; ++i)
     {
         if (requests[i] == UXR_INVALID_REQUEST_ID)
@@ -355,10 +348,8 @@ static int run_publish(
     }
     printf("entities created topic=%s type=%s\n", opt->topic, TYPE_NAME);
 
-    uint32_t published = 0;
-    while (!stop_requested && (opt->count == 0 || published < opt->count))
+    for (uint32_t sequence = 1; sequence <= opt->count; ++sequence)
     {
-        uint32_t sequence = published + 1;
         ucdrBuffer ub;
         if (uxr_prepare_output_stream(session, best_effort_out, datawriter_id, &ub, SAMPLE_SIZE) ==
                 UXR_INVALID_REQUEST_ID || !serialize_sample(&ub, sequence))
@@ -367,16 +358,8 @@ static int run_publish(
             return EXIT_FAILURE;
         }
         (void) uxr_run_session_timeout(session, opt->interval_ms);
-        published = sequence;
-        printf("published seq=%" PRIu32 "\n", sequence);
     }
-
-    if (opt->count != 0 && published < opt->count)
-    {
-        fail("publish: interrupted after %" PRIu32 " of %" PRIu32 " samples", published, opt->count);
-        return EXIT_FAILURE;
-    }
-    printf("published count=%" PRIu32 "\n", published);
+    printf("published count=%" PRIu32 "\n", opt->count);
     return EXIT_SUCCESS;
 }
 
@@ -427,13 +410,6 @@ int main(
 
     // Report progress as it happens when stdout is a pipe.
     setvbuf(stdout, NULL, _IOLBF, 0);
-
-    struct sigaction action = {
-        .sa_handler = request_stop
-    };
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGINT, &action, NULL);
-    sigaction(SIGTERM, &action, NULL);
 
     uxrUDPTransport transport;
     if (!uxr_init_udp_transport(&transport, UXR_IPv4, opt.host, opt.port))

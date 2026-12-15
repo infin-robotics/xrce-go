@@ -25,9 +25,14 @@ builds, over UDP on IPv4.
 
 ```console
 go test -race ./...
+go test -race -tags=interop ./...
 ```
 
-Requires Go 1.25 or later.
+Requires Go 1.25 or later. The `interop` tag builds
+[`xrce-test-client`](tests/client) from the pinned eProsima Micro XRCE-DDS
+Client sources, which also needs CMake, a C compiler and network access. It
+then runs the client against loopback UDP sockets to check its datagrams and
+failure handling. The library itself does not use cgo.
 
 ## Licence
 

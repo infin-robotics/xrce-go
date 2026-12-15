@@ -8,7 +8,7 @@
 // goroutines, so the same code can sit behind UDP, a serial link or a test
 // harness.
 //
-// The package does not export an API yet. Wire compatibility is checked
-// against the eProsima Micro XRCE-DDS Client; see the tests directory of this
-// module.
+// The package does not export an API yet. The module's tests directory holds a
+// C test client, built from the eProsima Micro XRCE-DDS Client revision that
+// PX4 uses. It is the planned peer for compatibility tests of this package.
 package xrce

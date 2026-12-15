@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -202,48 +202,32 @@ type result struct {
 	elapsed time.Duration
 }
 
-// startClient runs the client in the background. wait reports its result.
+// startClient starts the client. wait reaps it and reports the result; a
+// client the test did not wait for is killed and reaped at cleanup.
 func startClient(t *testing.T, args ...string) (wait func() result) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, clientPath, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	done := make(chan result, 1)
-	go func() {
+	wait = sync.OnceValue(func() result {
 		err := cmd.Wait()
-		r := result{stdout: stdout.String(), stderr: stderr.String(), elapsed: time.Since(start)}
-		var exit *exec.ExitError
-		switch {
-		case err == nil:
-		case errors.As(err, &exit) && exit.Exited():
-			r.code = exit.ExitCode()
-		default:
-			r.code = -1
+		r := result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String(), elapsed: time.Since(start)}
+		if r.code < 0 {
 			r.stderr += "\n" + err.Error()
 		}
-		done <- r
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	var r *result
-	return func() result {
-		if r == nil {
-			v := <-done
-			done <- v
-			r = &v
-		}
-		return *r
-	}
-}
-
-func runClient(t *testing.T, args ...string) result {
-	t.Helper()
-	return startClient(t, args...)()
+		return r
+	})
+	t.Cleanup(func() {
+		cancel()
+		wait()
+	})
+	return wait
 }
 
 func wantFailure(t *testing.T, r result, code int, stderr string) {
@@ -367,11 +351,12 @@ func TestInvalidArgumentsAreUsageErrors(t *testing.T) {
 		{"-k", "0", "ping", "127.0.0.1", "7400"},
 		{"-k", "0x100000000", "ping", "127.0.0.1", "7400"},
 		{"-n", "-1", "publish", "127.0.0.1", "7400"},
+		{"-n", "0", "publish", "127.0.0.1", "7400"},
 		{"-a", "0", "ping", "127.0.0.1", "7400"},
 		{"-t", "", "publish", "127.0.0.1", "7400"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			wantFailure(t, runClient(t, args...), 2, "usage:")
+			wantFailure(t, startClient(t, args...)(), 2, "usage:")
 		})
 	}
 }

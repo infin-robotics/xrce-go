@@ -24,8 +24,8 @@ if(XRCE_TEST_CLIENT_SUPERBUILD)
         -DBUILD_SHARED_LIBS=OFF
     )
 
-    # Micro XRCE-DDS Client at the revision PX4's fork is based on, and the
-    # Micro-CDR release that revision requires.
+    # The Micro XRCE-DDS Client revision that PX4's fork matches apart from its
+    # clock source, and the Micro-CDR release (v2.0.1) that revision requires.
     ExternalProject_Add(microcdr
         URL https://github.com/eProsima/Micro-CDR/archive/3d1b17703c7cf4f22def2910bc845bdb5152d7b5.tar.gz
         URL_HASH SHA256=563277a90c2f10a08dead8c2474ecf1737cc788c0776b1fd2386f72908dfd9db
