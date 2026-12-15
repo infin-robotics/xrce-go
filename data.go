@@ -89,9 +89,9 @@ type Sample struct {
 // With size, Samples sizes every sample and the last must end exactly at
 // the end of Bytes, so truncated or trailing data is an error. Without size,
 // the last sample runs to the end of Bytes, and any earlier sample makes
-// Samples return [ErrUnsized]. Invalid input, including an unknown format, an undefined state bit or a
-// packed delta for a field that the base SampleInfo omits, returns an error
-// wrapping [ErrMalformed]; [Status] InvalidData is the matching result.
+// Samples return [ErrUnsized]. An unknown format, undefined state bit or
+// packed delta for a field missing from the base SampleInfo returns an
+// error wrapping [ErrMalformed]. Report [InvalidData] for malformed input.
 // Errors from size are wrapped. On error, Samples returns no samples.
 //
 // A disposed or unregistered sample is a request to dispose of or

@@ -59,6 +59,11 @@
 //
 // # Delivery
 //
+// The listener queues only FORMAT_DATA, the single-sample format PX4 uses.
+// It omits STATUS for successful writes but still acknowledges reliable
+// delivery. It refuses other write formats rather than treating a batch or
+// a disposal as a raw sample.
+//
 // The protocol runs on the listener's own goroutine, so replies,
 // acknowledgements and time sync continue while the consumer is slow. Next
 // returns samples in FIFO order from a queue of 1024. When the queue is

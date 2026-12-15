@@ -16,11 +16,24 @@
 //
 // # Protocol profile
 //
-// The target is the DDS-XRCE 1.0 subset used by eProsima Micro XRCE-DDS
-// Client 2.4. It covers session setup without optional properties, agent
-// activity queries, time sync, reset and teardown, CREATE, DELETE, READ_DATA
-// and WRITE_DATA (FORMAT_DATA). The driver interprets entity representations
-// and sample data. There is no DDS backend or outbound application data.
+// The wire protocol targets DDS-XRCE 1.0 and eProsima Micro XRCE-DDS Client
+// 2.4. Use [Discover] before routing to a session to advertise UDP locators.
+// A session answers agent queries, time sync, reset and teardown. If a client
+// proposes non-empty properties, inspect [Batch.Admission] and call
+// [Session.Admit] before continuing. No properties means automatic admission.
+//
+// CREATE and DELETE describe changes for the driver to apply. [Entity]
+// decodes Micro XRCE-DDS binary representations. For clients using the
+// DDS-XRCE 1.0 Annex A layout, use [Entity.DecodeStandard] instead. The
+// driver resolves references, interprets XML and applies QoS.
+//
+// For a single FORMAT_DATA write, [Request.Data] holds the sample bytes.
+// [DataRepresentation.Samples] handles all five WRITE_DATA formats, including
+// disposal and unregistration flags. For batches, supply a [Sizer] for the
+// writer's type: the wire format does not delimit individual sample values.
+// The driver applies the operations and reports one result for the request.
+// READ_DATA exposes the request only. There is no outbound application DATA
+// or DDS backend, and no claim of full profile conformance.
 //
 // Stream zero carries one control submessage per datagram. Numbered streams
 // accept multiple operations. Reliable input supports a 16-packet window per
