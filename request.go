@@ -32,11 +32,19 @@ const (
 	ReadData  Operation = readData
 )
 
-// Entity describes a CREATE request. The driver decides whether to honour
-// Reuse and Replace, resolves the parent and interprets representation-specific
-// details such as QoS. XML and reference strings omit the terminating NUL.
-// Binary topics expose their advertised names; binary endpoints expose the
-// TopicID. The original binary representation remains available in both cases.
+// Entity describes a CREATE request (DDS-XRCE 1.0 §7.8.3.1). The driver
+// applies Reuse and Replace (Table 5, see [Entity.Matches]), resolves the
+// parent and interprets the representation, including any QoS and nested
+// XML. It replies UnknownReference for a missing parent or reference.
+//
+// Representation holds the reference or XML string without its
+// terminating NUL, or the binary octets exactly as received. A binary
+// representation is also decoded into the field for its Kind: Participant,
+// Topic, Group (publisher or subscriber), Writer, Reader or Service
+// (requester or replier). A binary that does not decode sets Invalid
+// instead, and the driver should reply InvalidData. Binary topics and
+// endpoints also fill the TopicName, TypeName, TypeReference and TopicID
+// shortcuts; they are empty otherwise.
 type Entity struct {
 	Kind, Format                       byte
 	Reuse, Replace                     bool
@@ -45,6 +53,14 @@ type Entity struct {
 	Representation                     []byte
 	TopicID                            uint16
 	TopicName, TypeName, TypeReference string
+
+	Participant *ParticipantBinary
+	Topic       *TopicBinary
+	Group       *GroupBinary
+	Writer      *WriterBinary
+	Reader      *ReaderBinary
+	Service     *ServiceBinary
+	Invalid     bool // binary representation not decodable for Kind
 }
 
 // ReadSpec is the requested stream, data format and optional delivery policy.
@@ -134,58 +150,34 @@ func parseRequest(now time.Time, stream byte, m submessage) (Request, error) {
 	return r, nil
 }
 
+// parseEntity decodes CREATE_Payload: the object ID, an ObjectVariant of
+// kind 1 to 8 holding a representation of any format (§7.7.3.1), then the
+// parent's object ID, or a CDR short domain ID for participants. Errors in
+// this framing make the submessage malformed. The binary representation is
+// a nested encoding, so a failure to decode it only marks the entity Invalid.
 func parseEntity(m submessage, object uint16) (*Entity, error) {
 	p := m.data
-	if len(p) < 14 || p[4] != byte(object&15) || p[4] < Participant || p[4] > Replier || p[5] < Reference || p[5] > Binary {
+	if len(p) < 6 || p[4] != byte(object&15) || p[4] < Participant || p[4] > Replier || p[5] < Reference || p[5] > Binary {
 		return nil, ErrMalformed
 	}
 	e := &Entity{Kind: p[4], Format: p[5], Reuse: m.flags&2 != 0, Replace: m.flags&4 != 0}
-	n := m.order().Uint32(p[8:])
-	if n > uint32(len(p)-14) {
+	c := cdr{b: p, order: m.order(), pos: 6}
+	if e.Format == Binary {
+		e.Representation = c.octets()
+	} else {
+		e.Representation = []byte(c.text())
+	}
+	if e.Kind == Participant {
+		e.Domain = int16(c.u16())
+	} else {
+		e.Parent = c.id()
+	}
+	if !c.done() {
 		return nil, ErrMalformed
 	}
-	end := 12 + int(n)
-	// The domain is a CDR short; other parents are two opaque octets.
-	if e.Kind == Participant {
-		if (end+1)&^1 != len(p)-2 {
-			return nil, ErrMalformed
-		}
-		e.Domain = int16(m.order().Uint16(p[len(p)-2:]))
-	} else {
-		if end != len(p)-2 {
-			return nil, ErrMalformed
-		}
-		e.Parent = big.Uint16(p[end:])
+	if e.Format == Binary {
+		e.decode(e.Representation, m.order())
 	}
-	v := p[12:end]
-	if e.Format != Binary {
-		if len(v) == 0 || v[len(v)-1] != 0 {
-			return nil, ErrMalformed
-		}
-		v = v[:len(v)-1]
-	} else {
-		switch e.Kind {
-		case Topic:
-			c := cdr{b: v, order: m.order()}
-			e.TopicName = c.text()
-			if c.present() {
-				e.TypeReference = c.text()
-			}
-			if c.present() {
-				e.TypeName = c.text()
-			}
-			if c.pos != len(v) {
-				return nil, ErrMalformed
-			}
-		case DataWriter, DataReader:
-			if len(v) < 3 || v[2] > 1 {
-				return nil, ErrMalformed
-			}
-			e.TopicID = big.Uint16(v)
-		}
-	}
-	// Keep the representation, including QoS, for the operation handler.
-	e.Representation = bytes.Clone(v)
 	return e, nil
 }
 
@@ -211,11 +203,55 @@ func parseRead(p []byte, order binary.ByteOrder) (*ReadSpec, error) {
 	return r, nil
 }
 
-// A failed CDR read leaves pos past the end. Callers require exact consumption.
+// cdr reads plain CDR, aligning primitives to their size from the start of
+// b. A failed read leaves pos past the end and returns a zero value, so
+// later reads fail too. Callers require exact consumption with done.
 type cdr struct {
 	b     []byte
 	order binary.ByteOrder
 	pos   int
+}
+
+func (c *cdr) done() bool { return c.pos == len(c.b) }
+
+// take returns the next n octets after aligning to a power of two.
+func (c *cdr) take(n uint32, align int) []byte {
+	i := (c.pos + align - 1) &^ (align - 1)
+	if i > len(c.b) || n > uint32(len(c.b)-i) {
+		c.pos = len(c.b) + 1
+		return nil
+	}
+	c.pos = i + int(n)
+	return c.b[i:c.pos:c.pos]
+}
+
+func (c *cdr) u16() uint16 {
+	if b := c.take(2, 2); b != nil {
+		return c.order.Uint16(b)
+	}
+	return 0
+}
+
+func (c *cdr) u32() uint32 {
+	if b := c.take(4, 4); b != nil {
+		return c.order.Uint32(b)
+	}
+	return 0
+}
+
+func (c *cdr) u64() uint64 {
+	if b := c.take(8, 8); b != nil {
+		return c.order.Uint64(b)
+	}
+	return 0
+}
+
+// id reads an ObjectId, which is two octets most significant first.
+func (c *cdr) id() uint16 {
+	if b := c.take(2, 1); b != nil {
+		return big.Uint16(b)
+	}
+	return 0
 }
 
 func (c *cdr) present() bool {
@@ -227,17 +263,29 @@ func (c *cdr) present() bool {
 	return c.b[c.pos-1] != 0
 }
 
+// text reads a string, which must be NUL-terminated and contain no other NUL.
 func (c *cdr) text() string {
-	i := (c.pos + 3) &^ 3
-	c.pos = len(c.b) + 1
-	if len(c.b)-i < 4 {
+	n := c.u32()
+	b := c.take(n, 1)
+	if len(b) == 0 || bytes.IndexByte(b, 0) != len(b)-1 {
+		c.pos = len(c.b) + 1
 		return ""
 	}
-	n := c.order.Uint32(c.b[i:])
-	i += 4
-	if n == 0 || n > uint32(len(c.b)-i) || c.b[i+int(n)-1] != 0 {
-		return ""
+	return string(b[:len(b)-1])
+}
+
+// octets reads a sequence<octet> into a new, non-nil slice.
+func (c *cdr) octets() []byte {
+	n := c.u32()
+	return append([]byte{}, c.take(n, 1)...)
+}
+
+// texts reads a sequence<string> into a non-nil slice.
+func (c *cdr) texts() []string {
+	n := c.u32()
+	out := []string{}
+	for i := uint32(0); i < n && c.pos <= len(c.b); i++ {
+		out = append(out, c.text())
 	}
-	c.pos = i + int(n)
-	return string(c.b[i : c.pos-1])
+	return out
 }
