@@ -1,0 +1,195 @@
+package xrce
+
+import (
+	"bytes"
+	"time"
+)
+
+// Session holds one client's protocol state. Use the zero value for a new
+// peer. Do not copy a Session after first use or call it concurrently.
+type Session struct {
+	client     *Client
+	output     sender
+	lastDelete []byte
+	best       [128]uint16
+	seen       [128]bool
+	inputs     [128]*receiver
+	buffered   int
+}
+
+// Client identifies the active session. ID zero means there is no session.
+type Client struct {
+	Key uint32
+	ID  byte
+	MTU uint16
+}
+
+// Client returns a snapshot of the current session, or the zero value.
+func (s *Session) Client() Client {
+	if s.client == nil {
+		return Client{}
+	}
+	return *s.client
+}
+
+func (c Client) header() header { return header{id: c.ID, key: c.Key} }
+
+// Change reports the effect of a packet on the driver’s entity lifetime.
+type Change byte
+
+const (
+	Unchanged Change = iota
+	Started          // New or reset session: discard any previous entity state.
+	Ended            // The client closed the session.
+)
+
+// Batch is the result of one datagram. Send Packets promptly, then handle
+// Requests in order and pass their results to [Session.Complete]. A stream
+// ACK in Packets confirms receipt, not success. A retransmission may have
+// packets but no requests. The driver owns all returned bytes.
+type Batch struct {
+	Change   Change
+	Packets  [][]byte
+	Requests []Request
+}
+
+func reply(packet []byte) Batch { return Batch{Packets: [][]byte{packet}} }
+
+// Receive processes one XRCE datagram, without retaining the caller's buffer.
+// Supply its arrival time, including wall time for TIMESTAMP replies. An
+// error returns an empty batch. Duplicates are not errors. Repeating a
+// CREATE_CLIENT with the same key and session ID preserves stream state.
+func (s *Session) Receive(now time.Time, packet []byte) (Batch, error) {
+	h, body, err := parseHeader(packet)
+	if err != nil {
+		return Batch{}, err
+	}
+	active := s.client != nil && h.id == s.client.ID && (h.id >= 0x80 || h.key == s.client.Key)
+	if h.stream == 0 {
+		return s.control(now, h, body, active)
+	}
+	if !active {
+		return Batch{}, ErrSession
+	}
+	out, err := s.stream(now, h, body)
+	for i := range out.Requests {
+		r := &out.Requests[i]
+		r.receipt = &receipt{client: s.client, id: r.ID, object: r.Object, stream: r.Stream, kind: r.Kind}
+	}
+	return out, err
+}
+
+func (s *Session) stream(now time.Time, h header, body []byte) (Batch, error) {
+	if h.stream >= 0x80 {
+		return s.reliable(now, h, body)
+	}
+	if s.seen[h.stream] && int16(h.seq-s.best[h.stream]) <= 0 {
+		return Batch{}, nil
+	}
+	ops, err := requests(now, h.stream, body)
+	if err != nil {
+		return Batch{}, err
+	}
+	s.best[h.stream], s.seen[h.stream] = h.seq, true
+	return Batch{Requests: ops}, nil
+}
+
+func (s *Session) control(now time.Time, h header, body []byte, active bool) (Batch, error) {
+	m, rest, err := split(body)
+	if err != nil || len(rest) != 0 {
+		return Batch{}, ErrMalformed
+	}
+	p := m.data
+	if h.id&0x7f == 0 && m.kind == createClient {
+		return s.connect(h, m)
+	}
+	if m.kind == getInfo && (active || h.id&0x7f == 0) {
+		if len(p) != 8 || big.Uint16(p[2:]) != 0xfffd || m.order().Uint32(p[4:]) != 2 {
+			return Batch{}, ErrMalformed
+		}
+		// Agent activity: no config, availability 1 and no locator list.
+		// Micro XRCE-DDS uses implementation_status for in-session pongs.
+		data := append(p[:4:4], 0, 0, 0, 1, 0x0d, 0, 1, 0, 0, 0, 0, 0)
+		if active {
+			data[5] = 1
+		}
+		return reply(h.packet(info, data)), nil
+	}
+	if m.kind == deleteObject && len(p) == 4 && big.Uint16(p[2:]) == 0xfffe {
+		response := h.packet(status, append(p, 0, 0))
+		if !active {
+			if bytes.Equal(response, s.lastDelete) {
+				return reply(response), nil
+			}
+			return Batch{}, ErrSession
+		}
+		*s = Session{lastDelete: bytes.Clone(response)}
+		return Batch{Change: Ended, Packets: [][]byte{response}}, nil
+	}
+	if !active {
+		return Batch{}, ErrSession
+	}
+	if m.kind == reset && len(p) == 0 {
+		c := *s.client
+		*s = Session{client: &c}
+		return Batch{Change: Started}, nil
+	}
+	if m.kind == ackNack && len(p) == 5 && p[4] >= 0x80 {
+		if p[4] != 0x80 {
+			return Batch{}, nil
+		}
+		return s.output.repair(m.order().Uint16(p), big.Uint16(p[2:]))
+	}
+	if m.kind == heartbeat && len(p) == 5 && p[4] >= 0x80 {
+		r := s.input(p[4])
+		r.announce(m.order().Uint16(p[2:]))
+		return reply(r.ack(*s.client, p[4])), nil
+	}
+	if m.kind == timestamp && len(p) == 8 {
+		order := m.order()
+		if order.Uint32(p[4:]) >= 1e9 {
+			return Batch{}, ErrMalformed
+		}
+		// Receive and reply are one logical instant in this machine.
+		var b [24]byte
+		little.PutUint32(b[:], uint32(now.Unix()))
+		little.PutUint32(b[4:], uint32(now.Nanosecond()))
+		copy(b[8:16], b[:8])
+		little.PutUint32(b[16:], order.Uint32(p))
+		little.PutUint32(b[20:], order.Uint32(p[4:]))
+		return reply(h.packet(timestampReply, b[:])), nil
+	}
+	return Batch{}, ErrMalformed
+}
+
+func (s *Session) connect(h header, m submessage) (Batch, error) {
+	p := m.data
+	if len(p) != 14 && len(p) != 16 {
+		return Batch{}, ErrMalformed
+	}
+	c := Client{Key: big.Uint32(p[8:]), ID: p[12]}
+	if c.ID&0x7f == 0 || c.ID&0x80 != h.id || h.id == 0 && h.key != c.Key {
+		return Batch{}, ErrMalformed
+	}
+	// Micro XRCE-DDS extends the 1.0 representation with an MTU.
+	if len(p) == 16 {
+		c.MTU = m.order().Uint16(p[14:])
+	}
+	var result Status
+	change := Unchanged
+	switch {
+	case string(p[:4]) != "XRCE" || c.Key == 0:
+		result = InvalidData
+	case p[4] != 1 || p[13] != 0 || c.MTU != 0 && c.MTU < 36:
+		result = Incompatible
+	case s.client != nil && s.client.Key != c.Key:
+		result = Denied
+	case s.client == nil || s.client.ID != c.ID:
+		// §7.8.2.1: retrying the same key/session must not rewind streams.
+		*s = Session{client: &c}
+		change = Started
+	}
+	out := reply(c.header().packet(statusAgent, []byte{byte(result), 0, 'X', 'R', 'C', 'E', 1, 0, 0, 0, 0}))
+	out.Change = change
+	return out, nil
+}

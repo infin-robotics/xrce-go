@@ -80,3 +80,51 @@ func TestKeyedTimeSync(t *testing.T) {
 	// The request is big endian; both agent stamps are supplied by the driver.
 	wantPacket(t, receive(t, &s, "01000000123456780e0008000000001100000012"), "01000000123456780f0118007b000000c80100007b000000c80100001100000012000000")
 }
+
+func TestSessionReplacement(t *testing.T) {
+	s := openSession(t)
+	receive(t, s, "81800000"+del)
+	other := wire(hello)
+	other[8+8] = 0xaa
+	out, err := s.Receive(now, other)
+	if err != nil || out.Change != Unchanged || out.Packets[0][8] != byte(Denied) || s.Client().Key != 0x12345678 {
+		t.Fatalf("foreign client: %+v %v", out, err)
+	}
+	next := wire(hello)
+	next[8+12] = 0x82
+	out, err = s.Receive(now, next)
+	if err != nil || out.Change != Started {
+		t.Fatal(out, err)
+	}
+	if _, err := s.Receive(now, wire(logout)); err != ErrSession {
+		t.Fatalf("old session: %v", err)
+	}
+	if len(receive(t, s, "82800000"+del).Requests) != 1 {
+		t.Fatal("replacement inherited stream state")
+	}
+}
+
+func FuzzReceive(f *testing.F) {
+	for _, seed := range []string{hello, ping, logout, setup, "818000000d030800" + del, "81010000070105000002001510", "810000000b0105000000030080", "810000000a0105000100000180"} {
+		f.Add(wire(seed))
+	}
+	f.Fuzz(func(t *testing.T, packet []byte) {
+		s := openSession(t)
+		before := bytes.Clone(packet)
+		out, err := s.Receive(now, packet)
+		if !bytes.Equal(packet, before) {
+			t.Fatal("input mutated")
+		}
+		if err != nil && (len(out.Requests) > 0 || len(out.Packets) > 0 || out.Change != Unchanged) {
+			t.Fatal("partial delivery")
+		}
+		for _, r := range out.Requests {
+			if _, err := s.Complete(now, r, OK); err != nil && err != ErrWindowFull {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.Receive(now, wire(ping)); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

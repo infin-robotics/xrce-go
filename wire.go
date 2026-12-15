@@ -26,10 +26,12 @@ const (
 )
 
 var (
-	little       = binary.LittleEndian
-	big          = binary.BigEndian
-	errMalformed = errors.New("xrce: malformed message")
-	ErrSession   = errors.New("xrce: no matching session")
+	little = binary.LittleEndian
+	big    = binary.BigEndian
+	// ErrMalformed indicates invalid framing or a payload outside the supported profile.
+	ErrMalformed = errors.New("xrce: malformed message")
+	// ErrSession indicates traffic for a missing or different session.
+	ErrSession = errors.New("xrce: no matching session")
 )
 
 // Sequence numbers and lengths are always little endian. Keys, request IDs
@@ -42,7 +44,7 @@ type header struct {
 
 func parseHeader(b []byte) (header, []byte, error) {
 	if len(b) < 8 || len(b) > 65535 {
-		return header{}, nil, errMalformed
+		return header{}, nil, ErrMalformed
 	}
 	h := header{id: b[0], stream: b[1], seq: little.Uint16(b[2:])}
 	b = b[4:]
@@ -79,14 +81,18 @@ func (m submessage) order() binary.ByteOrder {
 
 func split(b []byte) (submessage, []byte, error) {
 	if len(b) < 4 {
-		return submessage{}, nil, errMalformed
+		return submessage{}, nil, ErrMalformed
 	}
 	kind, flags := b[0], b[1]
 	n := int(little.Uint16(b[2:]))
 	b = b[4:]
 	if n > len(b) {
-		return submessage{}, nil, fmt.Errorf("%w: submessage %d bytes, have %d", errMalformed, n, len(b))
+		return submessage{}, nil, fmt.Errorf("%w: submessage %d bytes, have %d", ErrMalformed, n, len(b))
 	}
 	// The final submessage need not be padded.
-	return submessage{kind: kind, flags: flags, data: b[:n:n]}, b[min(len(b), (n+3)&^3):], nil
+	rest := b[min(len(b), (n+3)&^3):]
+	if kind == fragment && (n == 0 || flags&2 == 0 && len(rest) != 0) {
+		return submessage{}, nil, ErrMalformed
+	}
+	return submessage{kind: kind, flags: flags, data: b[:n:n]}, rest, nil
 }

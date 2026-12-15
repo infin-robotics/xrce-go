@@ -4,22 +4,22 @@
 [![Go Reference][reference-badge]][go-reference]
 [![License: Apache-2.0][license-badge]][license]
 
-A pure-Go implementation of [DDS-XRCE][spec] for receiving the uORB topics
-that [PX4's uXRCE-DDS client][px4] publishes over UDP, without running the
-Micro XRCE-DDS Agent or a DDS stack.
+A pure-Go, sans-I/O [DDS-XRCE][spec] agent core. Use it to receive raw
+samples from a Micro XRCE-DDS client without running a separate agent or
+a DDS stack.
 
-The project is in early development and does not yet export a usable API.
+```go
+import "github.com/infin-robotics/xrce-go"
+```
 
-## Planned scope
+Keep one `xrce.Session` per peer. Pass each datagram and its arrival time to
+`Receive`. Send the returned packets, handle the requests, then call `Complete`
+with the actual result of each operation. `Deadline` tells you when to call
+`Tick` for reliable delivery, even when the peer is silent.
 
-- `xrce`: the wire protocol as a sans-I/O state machine. Callers supply
-  received datagrams and the current time; it returns datagrams to send and
-  protocol events. No network I/O or goroutines.
-- `xrcelite`: a receive-only UDP listener for PX4 built on `xrce`. It accepts
-  PX4's session and entity creation and delivers published samples.
-
-Compatibility targets the eProsima Micro XRCE-DDS Client revision that PX4
-builds, over UDP on IPv4.
+See the [runnable example](example_test.go) and [package documentation][go-reference]
+for the driver contract and supported profile. The API is experimental.
+The higher-level `xrcelite` UDP listener for [PX4][px4] is not implemented yet.
 
 ## Testing
 
@@ -31,8 +31,8 @@ go test -race -tags=interop ./...
 Requires Go 1.25 or later. The `interop` tag builds
 [`xrce-test-client`](tests/client) from the pinned eProsima Micro XRCE-DDS
 Client sources, which also needs CMake, a C compiler and network access. It
-then runs the client against loopback UDP sockets to check its datagrams and
-failure handling. The library itself does not use cgo.
+exercises the Go core over loopback UDP, including recovery from a lost
+reliable reply. The library itself does not use cgo.
 
 ## Licence
 
