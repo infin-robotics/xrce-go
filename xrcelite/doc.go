@@ -4,9 +4,9 @@
 // A [Listener] serves one bound UDP socket as the DDS-XRCE agent for one
 // client, using the sans-I/O session in the parent package. It answers agent
 // discovery, session setup, time synchronisation and the entity creation PX4
-// performs, and returns each sample written by a data writer from
-// [Listener.Next]. A [Sample] carries the topic and type names the writer's
-// topic was created with and the serialised payload exactly as written,
+// performs, and queues the samples written by data writers.
+// A [Sample] carries the topic name, type name and serialised payload.
+// The listener returns the payload exactly as written,
 // without an encapsulation header. The advertised type name is a lookup
 // key, not a guarantee of schema compatibility. The listener sends protocol
 // replies but no application data.
@@ -65,11 +65,16 @@
 // a disposal as a raw sample.
 //
 // The protocol runs on the listener's own goroutine, so replies,
-// acknowledgements and time sync continue while the consumer is slow. Next
-// returns samples in FIFO order from a queue of 1024. When the queue is
-// full, new samples are dropped and counted in [Stats]. Queued samples keep
-// their labels and generation when the client reconnects. Queue counters
-// measure local loss only, not datagrams lost in transit.
+// acknowledgements and time sync continue while the consumer is slow.
+// Use [Listener.Next] for one sample or [Listener.NextBatch] for everything
+// currently queued. Both wait if the queue is empty. To consume the same
+// FIFO queue in a range loop, use [Listener.Iter] or [Listener.IterBatches].
+// A batch reflects the queue contents, not datagram or session boundaries.
+//
+// The queue holds 1024 samples. When full, it drops new samples and counts
+// them in [Stats]. Queued samples keep their labels and generation when the
+// client reconnects. Queue counters measure local loss only, not datagrams
+// lost in transit.
 //
 // When all 16 reliable reply slots await acknowledgement, the listener
 // queues up to 256 more reliable results. It continues processing requests
@@ -99,9 +104,9 @@
 // # Shutdown and errors
 //
 // [Listener.Close] closes the socket and any discovery sockets, waits for
-// their goroutines to exit and discards the queued samples; Next then
-// returns [net.ErrClosed]. If reading from or writing to the socket fails
-// first, the listener stops, closes its discovery sockets, and Next returns
+// their goroutines to exit and discards the queued samples. Reads then
+// return [net.ErrClosed]. If reading from or writing to the socket fails
+// first, the listener stops, closes its discovery sockets, and delivers
 // any queued samples followed by that error. Calling Close discards any
 // remaining samples without replacing the error. A failed discovery socket
 // stops answering without stopping the listener.

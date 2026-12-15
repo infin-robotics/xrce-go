@@ -23,11 +23,11 @@ type Stats struct {
 	// even if the queue is full. At every snapshot SamplesReceived equals
 	// SamplesDelivered + QueueDepth + DroppedFull + DiscardedOnStop.
 	SamplesReceived  uint64
-	SamplesDelivered uint64 // samples returned by Next
+	SamplesDelivered uint64 // samples returned individually or in batches
 	PayloadBytes     uint64 // payload octets of received samples
 	DroppedFull      uint64 // samples dropped because the queue was full
 	DiscardedOnStop  uint64 // queued samples discarded by Close
-	QueueDepth       int    // gauge: samples waiting for Next
+	QueueDepth       int    // gauge: samples waiting for delivery
 	QueueCapacity    int    // size of the sample queue
 	QueueHighWater   int    // greatest QueueDepth so far
 

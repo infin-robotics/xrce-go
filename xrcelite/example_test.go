@@ -20,8 +20,7 @@ func Example() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	for {
-		s, err := l.Next(ctx)
+	for s, err := range l.Iter(ctx) {
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Print(err)

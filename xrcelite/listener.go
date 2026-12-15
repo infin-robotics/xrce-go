@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"net/netip"
 	"os"
@@ -15,7 +16,7 @@ import (
 	"github.com/infin-robotics/xrce-go"
 )
 
-// queueCapacity bounds the samples waiting for Next.
+// queueCapacity bounds the samples waiting for delivery.
 const queueCapacity = 1024
 
 // maxPending bounds operation results waiting for space in the reliable
@@ -34,7 +35,7 @@ type Sample struct {
 }
 
 // Listener acts as a DDS-XRCE agent for one client over UDP. See the package
-// documentation for its behaviour.
+// documentation for its behaviour. Use a single goroutine to consume samples.
 type Listener struct {
 	conn      net.PacketConn
 	local     netip.AddrPort
@@ -129,21 +130,58 @@ func ListenOn(conn net.PacketConn, opts ...Option) (*Listener, error) {
 // LocalAddr returns the socket's local address.
 func (l *Listener) LocalAddr() net.Addr { return l.conn.LocalAddr() }
 
-// Next returns the oldest queued sample, waiting for one if necessary. Use a
-// single goroutine to call Next. Cancelling ctx ends only the wait. After
-// Close, Next returns net.ErrClosed unless the socket failed first. In that
-// case Next returns any queued samples, then the transport error. Close
-// discards the backlog but preserves that error.
+// Next returns the oldest queued sample, waiting for one if necessary.
+// Cancelling ctx ends only the wait. After Close, Next returns net.ErrClosed
+// unless the socket failed first. In that case Next returns any queued
+// samples, then the transport error. Close discards the backlog but
+// preserves that error.
 func (l *Listener) Next(ctx context.Context) (Sample, error) {
+	var one [1]Sample
+	_, err := l.next(ctx, one[:])
+	return one[0], err
+}
+
+// NextBatch waits for at least one sample, then returns all currently queued
+// samples in FIFO order. The caller owns the slice and its samples. On error
+// it returns a nil slice. Cancellation and shutdown work as for [Listener.Next].
+func (l *Listener) NextBatch(ctx context.Context) ([]Sample, error) {
+	return l.next(ctx, nil)
+}
+
+// Iter yields successive results of [Listener.Next]. It yields the first
+// error, including ctx.Err(), once and stops. Breaking out of the loop
+// leaves the listener open and does not consume another sample.
+func (l *Listener) Iter(ctx context.Context) iter.Seq2[Sample, error] {
+	return iterate(ctx, l.Next)
+}
+
+// IterBatches yields successive results of [Listener.NextBatch], with the
+// same stopping behaviour as [Listener.Iter].
+func (l *Listener) IterBatches(ctx context.Context) iter.Seq2[[]Sample, error] {
+	return iterate(ctx, l.NextBatch)
+}
+
+func iterate[T any](ctx context.Context, next func(context.Context) (T, error)) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		for {
+			v, err := next(ctx)
+			if !yield(v, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (l *Listener) next(ctx context.Context, dst []Sample) ([]Sample, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			return Sample{}, err
+			return nil, err
 		}
 		l.mu.Lock()
-		s, ok, err := l.take()
+		samples, err := l.take(dst)
 		l.mu.Unlock()
-		if ok || err != nil {
-			return s, err
+		if samples != nil || err != nil {
+			return samples, err
 		}
 		select {
 		case <-l.ready:
@@ -153,16 +191,22 @@ func (l *Listener) Next(ctx context.Context) (Sample, error) {
 	}
 }
 
-func (l *Listener) take() (Sample, bool, error) {
+// Next supplies storage for one sample. A nil destination drains the queue.
+func (l *Listener) take(dst []Sample) ([]Sample, error) {
 	if l.closed || l.n == 0 {
-		return Sample{}, false, l.err
+		return nil, l.err
 	}
-	s := l.queue[l.head]
-	l.queue[l.head] = Sample{}
-	l.head = (l.head + 1) % len(l.queue)
-	l.n--
-	l.stats.SamplesDelivered++
-	return s, true, nil
+	if dst == nil {
+		dst = make([]Sample, l.n)
+	}
+	for i := range dst {
+		dst[i] = l.queue[l.head]
+		l.queue[l.head] = Sample{}
+		l.head = (l.head + 1) % len(l.queue)
+	}
+	l.n -= len(dst)
+	l.stats.SamplesDelivered += uint64(len(dst))
+	return dst, nil
 }
 
 // Stats returns a coherent snapshot of the listener's counters. It may be
@@ -192,9 +236,9 @@ func (l *Listener) Writers() []WriterInfo {
 	return out
 }
 
-// Close closes the socket and any discovery sockets, wakes Next, waits for
-// their goroutines to exit and discards queued samples. Further calls
-// return the first call's result.
+// Close closes the socket and any discovery sockets, wakes the consumer,
+// waits for the listener's goroutines to exit and discards queued samples.
+// Further calls return the first call's result.
 func (l *Listener) Close() error {
 	l.closeOnce.Do(func() {
 		l.mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/infin-robotics/xrce-go"
@@ -52,6 +53,105 @@ func TestNextWaitsUntilCancelledOrClosed(t *testing.T) {
 	}
 	if err := <-done; !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Next during Close: %v", err)
+	}
+}
+
+func TestNextBatchWaitsForFirstSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &Listener{ready: make(chan struct{}, 1), queue: make([]Sample, 2)}
+		go func() {
+			synctest.Wait() // NextBatch is waiting on the empty queue.
+			l.admit(Sample{Topic: "first"})
+		}()
+		batch, err := l.NextBatch(t.Context())
+		if err != nil || len(batch) != 1 || batch[0].Topic != "first" {
+			t.Fatalf("first batch: %+v, %v", batch, err)
+		}
+	})
+}
+
+func TestNextBatchDrainsWrappedQueue(t *testing.T) {
+	l := listen(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for i := range queueCapacity {
+		l.admit(Sample{WriterID: uint16(i)})
+	}
+	if s, err := l.Next(ctx); err != nil || s.WriterID != 0 {
+		t.Fatalf("first sample: %+v, %v", s, err)
+	}
+	l.admit(Sample{WriterID: queueCapacity})
+	batch, err := l.NextBatch(ctx)
+	if err != nil || len(batch) != queueCapacity {
+		t.Fatalf("got %d samples, %v", len(batch), err)
+	}
+	if st := l.Stats(); st.QueueDepth != 0 || st.SamplesDelivered != queueCapacity+1 || !coherent(st) {
+		t.Fatalf("after drain: %+v", st)
+	}
+	// Reusing the queue must not overwrite the caller's batch.
+	l.admit(Sample{Topic: "new"})
+	for i, s := range batch {
+		if s.WriterID != uint16(i+1) {
+			t.Fatalf("sample %d: writer %d", i, s.WriterID)
+		}
+	}
+}
+
+func TestIterBreakLeavesNextSampleQueued(t *testing.T) {
+	l := listen(t)
+	for _, topic := range []string{"a", "b", "c"} {
+		l.admit(Sample{Topic: topic})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var topics []string
+	for s, err := range l.Iter(ctx) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		topics = append(topics, s.Topic)
+		if len(topics) == 2 {
+			break
+		}
+	}
+	if !slices.Equal(topics, []string{"a", "b"}) {
+		t.Fatalf("topics: %v", topics)
+	}
+	if s, err := l.Next(ctx); err != nil || s.Topic != "c" {
+		t.Fatalf("after break: %+v, %v", s, err)
+	}
+}
+
+func TestIterBatchesCancellation(t *testing.T) {
+	l := listen(t)
+	l.admit(Sample{Topic: "a"})
+	l.admit(Sample{Topic: "b"})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	yields := 0
+	for batch, err := range l.IterBatches(ctx) {
+		yields++
+		switch yields {
+		case 1:
+			if err != nil || len(batch) != 2 || batch[0].Topic != "a" || batch[1].Topic != "b" {
+				t.Fatalf("first batch: %+v, %v", batch, err)
+			}
+			l.admit(Sample{Topic: "c"})
+		case 2:
+			if err != nil || len(batch) != 1 || batch[0].Topic != "c" {
+				t.Fatalf("second batch: %+v, %v", batch, err)
+			}
+			cancel()
+		case 3:
+			if batch != nil || !errors.Is(err, context.Canceled) {
+				t.Fatalf("after cancellation: %+v, %v", batch, err)
+			}
+		default:
+			t.Fatal("continued after cancellation")
+		}
+	}
+	if yields != 3 {
+		t.Fatalf("got %d yields, want two batches and cancellation", yields)
 	}
 }
 

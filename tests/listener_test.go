@@ -120,10 +120,15 @@ func TestListenerStalledConsumer(t *testing.T) {
 	if st.DroppedFull != before.DroppedFull || st.DroppedFull > published-capacity || st.LastSessionGeneration != 2 || !st.LastSampleAt.IsZero() {
 		t.Fatalf("stats: %+v", st)
 	}
-	// The queue kept the oldest samples, in order.
+	// One batch drains the whole backlog, even across the session change.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	batch, err := l.NextBatch(ctx)
+	if err != nil || len(batch) != capacity {
+		t.Fatalf("got %d queued samples, want %d: %v", len(batch), capacity, err)
+	}
 	var last uint32
-	for range capacity {
-		s := next(t, l)
+	for _, s := range batch {
 		if len(s.Payload) != 16 {
 			t.Fatalf("sample after %d: %+v", last, s)
 		}
