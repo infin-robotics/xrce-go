@@ -338,7 +338,14 @@ func (r *receiver) apply(req xrce.Request) xrce.Status {
 // complete reports a result, keeping statuses in order behind any that are
 // waiting for the client to acknowledge the reliable output window.
 func (r *receiver) complete(now time.Time, req xrce.Request, status xrce.Status) {
-	if status == xrce.OK && (req.Kind == xrce.WriteData || req.Kind == xrce.ReadData) {
+	switch {
+	case status == xrce.OK && req.Kind == xrce.WriteData:
+		// Deliberately unanswered, as Micro XRCE-DDS agents do: a status per
+		// sample would double high-rate traffic and, on a reliable stream,
+		// exhaust the output window. Errors are still reported.
+		_ = r.session.Release(req)
+		return
+	case status == xrce.OK && req.Kind == xrce.ReadData:
 		_, _ = r.session.Complete(now, req, status) // no status to send
 		return
 	}
