@@ -104,14 +104,10 @@ func (s *Session) control(now time.Time, h header, body []byte, active bool) (Ba
 		return s.connect(h, m)
 	}
 	if m.kind == getInfo && (active || h.id&0x7f == 0) {
-		if len(p) != 8 || big.Uint16(p[2:]) != 0xfffd || m.order().Uint32(p[4:]) != 2 {
+		// Agent information without locators; see Discover for those.
+		data, ok := agentInfo(m, active, nil)
+		if !ok {
 			return Batch{}, ErrMalformed
-		}
-		// Agent activity: no config, availability 1 and no locator list.
-		// Micro XRCE-DDS uses implementation_status for in-session pongs.
-		data := append(p[:4:4], 0, 0, 0, 1, 0x0d, 0, 1, 0, 0, 0, 0, 0)
-		if active {
-			data[5] = 1
 		}
 		return reply(h.packet(info, data)), nil
 	}
