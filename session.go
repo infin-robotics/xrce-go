@@ -46,11 +46,14 @@ const (
 // Batch is the result of one datagram. Send Packets promptly, then handle
 // Requests in order and pass their results to [Session.Complete]. A stream
 // ACK in Packets confirms receipt, not success. A retransmission may have
-// packets but no requests. The driver owns all returned bytes.
+// packets but no requests. A CREATE_CLIENT with properties yields an
+// Admission for [Session.Admit] instead of a reply. The driver owns all
+// returned bytes.
 type Batch struct {
-	Change   Change
-	Packets  [][]byte
-	Requests []Request
+	Change    Change
+	Packets   [][]byte
+	Requests  []Request
+	Admission *Admission
 }
 
 func reply(packet []byte) Batch { return Batch{Packets: [][]byte{packet}} }
@@ -96,13 +99,13 @@ func (s *Session) stream(now time.Time, h header, body []byte) (Batch, error) {
 
 func (s *Session) control(now time.Time, h header, body []byte, active bool) (Batch, error) {
 	m, rest, err := split(body)
+	if err == nil && h.id&0x7f == 0 && m.kind == createClient {
+		return s.connect(h, m, body[4:])
+	}
 	if err != nil || len(rest) != 0 {
 		return Batch{}, ErrMalformed
 	}
 	p := m.data
-	if h.id&0x7f == 0 && m.kind == createClient {
-		return s.connect(h, m)
-	}
 	if m.kind == getInfo && (active || h.id&0x7f == 0) {
 		if len(p) != 8 || big.Uint16(p[2:]) != 0xfffd || m.order().Uint32(p[4:]) != 2 {
 			return Batch{}, ErrMalformed
@@ -162,34 +165,50 @@ func (s *Session) control(now time.Time, h header, body []byte, active bool) (Ba
 	return Batch{}, ErrMalformed
 }
 
-func (s *Session) connect(h header, m submessage) (Batch, error) {
-	p := m.data
-	if len(p) != 14 && len(p) != 16 {
-		return Batch{}, ErrMalformed
+// connect handles CREATE_CLIENT. whole is the rest of the datagram after
+// the submessage header; see parseClient.
+func (s *Session) connect(h header, m submessage, whole []byte) (Batch, error) {
+	r, err := parseClient(m, whole)
+	if err != nil {
+		return Batch{}, err
 	}
-	c := Client{Key: big.Uint32(p[8:]), ID: p[12]}
+	c := r.Client
 	if c.ID&0x7f == 0 || c.ID&0x80 != h.id || h.id == 0 && h.key != c.Key {
 		return Batch{}, ErrMalformed
 	}
-	// Micro XRCE-DDS extends the 1.0 representation with an MTU.
-	if len(p) == 16 {
-		c.MTU = m.order().Uint16(p[14:])
-	}
 	var result Status
-	change := Unchanged
 	switch {
-	case string(p[:4]) != "XRCE" || c.Key == 0:
+	case !r.cookie || c.Key == 0:
 		result = InvalidData
-	case p[4] != 1 || p[13] != 0 || c.MTU != 0 && c.MTU < 36:
+	case r.major != 1 || c.MTU != 0 && c.MTU < 36:
 		result = Incompatible
 	case s.client != nil && s.client.Key != c.Key:
 		result = Denied
-	case s.client == nil || s.client.ID != c.ID:
-		// §7.8.2.1: retrying the same key/session must not rewind streams.
+	case len(r.Properties) > 0:
+		// Properties may carry credentials or options: only the driver can accept them.
+		r.ticket.session = s
+		return Batch{Admission: &r.Admission}, nil
+	default:
+		return s.accept(c), nil
+	}
+	return reply(agentStatus(c, result)), nil
+}
+
+// accept creates the session, unless the same key and session ID are
+// already active: §7.8.2.1 says a retry must not rewind the streams.
+func (s *Session) accept(c Client) Batch {
+	change := Unchanged
+	if s.client == nil || s.client.ID != c.ID {
 		*s = Session{client: &c}
 		change = Started
 	}
-	out := reply(c.header().packet(statusAgent, []byte{byte(result), 0, 'X', 'R', 'C', 'E', 1, 0, 0, 0, 0}))
+	out := reply(agentStatus(c, OK))
 	out.Change = change
-	return out, nil
+	return out
+}
+
+// agentStatus is STATUS_AGENT: the result, then an AGENT_Representation
+// for version 1.0 with no vendor ID and no properties.
+func agentStatus(c Client, result Status) []byte {
+	return c.header().packet(statusAgent, []byte{byte(result), 0, 'X', 'R', 'C', 'E', 1, 0, 0, 0, 0})
 }
