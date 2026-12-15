@@ -34,7 +34,9 @@
 #define MAX_OBJECT_ID 0xfff
 #define MAX_NAME_LENGTH 1024
 #define MAX_SAMPLE_SIZE 1024
-#define IDLE_MS 10
+// Each run of the session postpones the next heartbeat by the minimum
+// interval, so an idle client must stay out of the session that long.
+#define IDLE_MS (UXR_CONFIG_MIN_HEARTBEAT_TIME_INTERVAL + 10)
 
 #define PARTICIPANT_XML_FORMAT \
     "<dds><participant><rtps><name>%s</name></rtps></participant></dds>"
@@ -924,8 +926,9 @@ static void script_command(
 }
 
 // run_script reads commands from stdin until quit or end of input, then
-// deletes any open session. Between commands it keeps servicing the session,
-// so acknowledgements, retransmissions and heartbeats continue while idle.
+// deletes any open session. Between commands it runs the session whenever a
+// datagram arrives, and otherwise after each heartbeat interval, so
+// acknowledgements, retransmissions and heartbeats continue while idle.
 static int run_script(
         uxrUDPTransport* transport,
         const struct options* opt)

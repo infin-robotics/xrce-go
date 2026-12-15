@@ -94,8 +94,11 @@ commands. Object IDs are 1-4095, decimal or `0x` hexadecimal.
 
 Status replies name each entity, for example
 `ok writer topic=ok publisher=ok datawriter=ok`. A failed command leaves
-the client running. Between commands the client keeps running the session,
-so it acknowledges, retransmits and sends heartbeats while idle. At the end
+the client running. Between commands the client runs the session when a
+datagram arrives and otherwise every heartbeat interval (about 110 ms), so
+it acknowledges, retransmits and sends heartbeats while idle. The client
+library postpones its next heartbeat whenever the session runs, so
+servicing it more often would suppress heartbeats. At the end
 of input it deletes any session and exits like `quit`, without a reply.
 A line longer than 16383 bytes or an unterminated final line is a usage
 error.
