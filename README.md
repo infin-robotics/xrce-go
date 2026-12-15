@@ -31,7 +31,9 @@ core session. `Listen` binds the agent port, and `Next` returns each
 published sample with its topic, type name and raw payload. It sets up the
 session and entities PX4 asks for, but sends no data to the vehicle. See the
 [example](xrcelite/example_test.go) and [package documentation][xrcelite-reference]
-for peer admission, queueing and shutdown.
+for peer admission, queueing and shutdown. To watch a client's sessions,
+diagnostics and throughput, run `go run ./examples/monitor -listen :8888`
+([source](examples/monitor/main.go)).
 
 ## Testing
 

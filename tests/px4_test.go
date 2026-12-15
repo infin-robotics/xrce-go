@@ -142,14 +142,14 @@ type event struct {
 	m     message
 }
 
-func listenTap(t *testing.T, inbound, outbound func(message) verdict) (*xrcelite.Listener, *tap, string) {
+func listenTap(t *testing.T, inbound, outbound func(message) verdict, opts ...xrcelite.Option) (*xrcelite.Listener, *tap, string) {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := &tap{PacketConn: conn, inbound: inbound, outbound: outbound}
-	l, err := xrcelite.ListenOn(c)
+	l, err := xrcelite.ListenOn(c, opts...)
 	if err != nil {
 		conn.Close()
 		t.Fatal(err)

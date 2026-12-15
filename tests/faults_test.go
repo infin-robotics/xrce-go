@@ -4,9 +4,12 @@ package tests
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/infin-robotics/xrce-go/xrcelite"
 )
 
 // A participant name long enough that its CREATE spans several reliable
@@ -137,7 +140,8 @@ func TestScriptServicesSessionWhileIdle(t *testing.T) {
 func TestPX4RetryThenRestart(t *testing.T) {
 	var fired bool
 	dropStatusAgent := once(&fired, func(m message) bool { return has(m, submessageStatusAgent, 0) }, drop)
-	l, tp, port := listenTap(t, nil, dropStatusAgent)
+	diags := make(chan xrcelite.Diagnostic, 1024)
+	l, tp, port := listenTap(t, nil, dropStatusAgent, xrcelite.WithDiagnostics(diags))
 	writers := px4Writers()[:4]
 
 	ctx, kill := context.WithCancel(t.Context())
@@ -181,5 +185,31 @@ func TestPX4RetryThenRestart(t *testing.T) {
 	}
 	if st := l.Stats(); st.LastSessionGeneration != 2 {
 		t.Fatalf("stats after restart: %+v", st)
+	}
+
+	// Diagnostics name each handshake's generation and client address.
+	type handshake struct {
+		change     xrcelite.SessionChange
+		generation uint64
+		peer       string
+	}
+	var got []handshake
+	for _, d := range closeDiagnostics(t, l, diags) {
+		if e, ok := d.Event.(xrcelite.SessionEvent); ok {
+			got = append(got, handshake{e.Change, d.SessionGeneration, d.Peer.String()})
+		}
+	}
+	first, second := handshakes[0].ev.addr, handshakes[2].ev.addr
+	want := []handshake{
+		{xrcelite.SessionStarted, 1, first},
+		{xrcelite.SessionRetried, 1, first},
+		{xrcelite.SessionStarted, 2, second},
+		{xrcelite.SessionEnded, 2, second},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("session diagnostics %+v, want %+v", got, want)
+	}
+	if st := l.Stats(); st.SessionAttempts != 3 || st.SessionRetries != 1 || st.SessionsEnded != 1 || st.DroppedDiagnostics != 0 {
+		t.Fatalf("session stats: %+v", st)
 	}
 }

@@ -8,13 +8,21 @@ import (
 	"github.com/infin-robotics/xrce-go"
 )
 
+// createWriter is a CREATE submessage, request id, for data writer 0x15 on
+// topic 0x12 and publisher 0x13, with the given flags, CDR padding octet
+// and history depth.
+func createWriter(id, flags, pad, depth string) string {
+	return "01" + flags + "1c00" + id + "0015" + "0503" + "0000" + "0e000000" +
+		"0012" + "01" + "00" + "0200" + "01" + pad + depth + "00000000" + "0013"
+}
+
 func TestEntityLifecycle(t *testing.T) {
 	s := new(xrce.Session)
 	now := time.Unix(123, 0)
 	if out, err := receive(s, now, hexBytes(helloRequest)); err != nil || out.Change != xrce.Started {
 		t.Fatalf("start: %+v %v", out, err)
 	}
-	driver := receiver{session: s, objects: objects{}}
+	driver := receiver{l: listen(t), session: s, objects: objects{}}
 	seq := 0
 	// run delivers a reliable datagram and checks the statuses it yields,
 	// each echoing the request and object IDs.
@@ -28,7 +36,8 @@ func TestEntityLifecycle(t *testing.T) {
 			t.Fatalf("seq %d: %d requests", seq, len(out.Requests))
 		}
 		for i, r := range out.Requests {
-			p, err := s.Complete(now, r, driver.apply(r))
+			status, _ := driver.apply(r)
+			p, err := s.Complete(now, r, status)
 			if err != nil || len(p) != 14 || fmt.Sprintf("%x", p[8:]) != want[i] {
 				t.Fatalf("seq %d request %d: status %x, want %s (%v)", seq, i, p, want[i], err)
 			}
@@ -38,10 +47,7 @@ func TestEntityLifecycle(t *testing.T) {
 	// The C client's setup: participant, topic, publisher and writer.
 	run(writePolicySetup[8:], "000a00110000", "000b00120000", "000c00130000", "000d00150000")
 
-	writer := func(id, flags, pad, depth string) string {
-		return "01" + flags + "1c00" + id + "0015" + "0503" + "0000" + "0e000000" +
-			"0012" + "01" + "00" + "0200" + "01" + pad + depth + "00000000" + "0013"
-	}
+	writer := createWriter
 	// The client retries with other padding: still the same writer.
 	run(writer("000e", "07", "00", "0100"), "000e00150100")
 	run(writer("000f", "03", "78", "0200"), "000f00158100") // reuse, other depth

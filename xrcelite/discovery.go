@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"time"
 
 	"github.com/infin-robotics/xrce-go"
 )
@@ -60,12 +61,16 @@ func (l *Listener) JoinDiscovery(ifi *net.Interface, group string) error {
 }
 
 // serveGroup answers discovery on a group socket until it is closed. Send
-// failures affect only the requester, so they are ignored.
+// failures affect only the requester, so they are only reported.
 func (l *Listener) serveGroup(conn *net.UDPConn) {
+	local := unmap(conn.LocalAddr().(*net.UDPAddr).AddrPort())
 	buf := make([]byte, 1<<16)
 	for {
 		n, from, err := conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
+			if l.stopErr() == nil {
+				l.discoveryFailed(local, netip.AddrPort{}, err)
+			}
 			return
 		}
 		p := buf[:n]
@@ -76,11 +81,27 @@ func (l *Listener) serveGroup(conn *net.UDPConn) {
 		if pinned := l.pinned(); pinned.IsValid() && peer != pinned {
 			continue
 		}
-		if locators := l.locators(peer); len(locators) > 0 {
-			reply, _ := xrce.Discover(p, locators)
-			_, _ = conn.WriteToUDPAddrPort(reply, from)
+		locators := l.locators(peer)
+		if len(locators) == 0 {
+			l.discoveryFailed(local, unmap(from), nil)
+			continue
+		}
+		reply, _ := xrce.Discover(p, locators)
+		if _, err := conn.WriteToUDPAddrPort(reply, from); err != nil {
+			l.discoveryFailed(local, unmap(from), err)
 		}
 	}
+}
+
+// discoveryFailed reports a failure on a discovery socket.
+func (l *Listener) discoveryFailed(local, peer netip.AddrPort, err error) {
+	if l.diag == nil {
+		return
+	}
+	l.mu.Lock()
+	generation := l.stats.LastSessionGeneration
+	l.mu.Unlock()
+	l.emit(Diagnostic{Time: time.Now(), LocalAddr: local, Peer: peer, SessionGeneration: generation, Event: DiscoveryFailed{Err: err}})
 }
 
 // locators returns where a client at peer can create a session: the

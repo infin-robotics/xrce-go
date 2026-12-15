@@ -3,6 +3,7 @@ package xrcelite
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -26,41 +27,66 @@ const (
 		"000d0015050300000e00000000120100020001780100000000000013"
 )
 
-// The listener delivers FORMAT_DATA without replying. It refuses the other
-// formats, which it cannot delimit or label, with a status and never queues
-// them: in particular, a disposal is not delivered as a sample.
-func TestWritePolicy(t *testing.T) {
-	l := listen(t)
+// harness drives a receiver of a running listener directly, so a test
+// controls arrival times and sees the replies to each datagram. The
+// listener's own receiver sees no traffic.
+type harness struct {
+	t      *testing.T
+	l      *Listener
+	r      *receiver
+	client net.PacketConn
+	now    time.Time // arrival time of the next datagram; each advances it 1ms
+}
+
+func newHarness(t *testing.T, opts ...Option) *harness {
+	t.Helper()
+	l, err := Listen("127.0.0.1:0", opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
 	client, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { client.Close() })
 	r := &receiver{l: l, session: new(xrce.Session), objects: objects{}}
-	exchange := func(datagram string) [][]byte {
-		t.Helper()
-		p, err := hex.DecodeString(datagram)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := r.datagram(time.Now(), p, client.LocalAddr()); err != nil {
-			t.Fatal(err)
-		}
-		// Replies are sent before datagram returns.
-		var out [][]byte
-		buf := make([]byte, 2048)
-		for {
-			client.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-			n, _, err := client.ReadFrom(buf)
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				return out
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, bytes.Clone(buf[:n]))
-		}
+	return &harness{t: t, l: l, r: r, client: client, now: time.Unix(1000, 0)}
+}
+
+// exchange delivers a hex datagram from the client and returns the replies.
+func (h *harness) exchange(datagram string) [][]byte {
+	h.t.Helper()
+	p, err := hex.DecodeString(datagram)
+	if err != nil {
+		h.t.Fatal(err)
 	}
+	if err := h.r.datagram(h.now, p, h.client.LocalAddr()); err != nil {
+		h.t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Millisecond)
+	// Replies are sent before datagram returns.
+	var out [][]byte
+	buf := make([]byte, 2048)
+	for {
+		h.client.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		n, _, err := h.client.ReadFrom(buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return out
+		}
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		out = append(out, bytes.Clone(buf[:n]))
+	}
+}
+
+// The listener delivers FORMAT_DATA without replying. It refuses the other
+// formats, which it cannot delimit or label, with a status and never queues
+// them: in particular, a disposal is not delivered as a sample.
+func TestWritePolicy(t *testing.T) {
+	h := newHarness(t)
+	l, exchange := h.l, h.exchange
 	exchange(writePolicyHello)
 	if got := exchange(writePolicySetup); len(got) != 5 {
 		t.Fatalf("setup replies %x", got)
@@ -90,7 +116,8 @@ func TestWritePolicy(t *testing.T) {
 	}
 	for _, want := range []string{"aabbcc", "0123ff"} {
 		s, err := l.Next(context.Background())
-		if err != nil || hex.EncodeToString(s.Payload) != want || s.Topic != "rt/xrce_go/sample" {
+		if err != nil || hex.EncodeToString(s.Payload) != want || s.Topic != "rt/xrce_go/sample" ||
+			s.WriterID != 0x15 || s.Order != binary.LittleEndian {
 			t.Fatalf("sample %+v, %v; want %s", s, err, want)
 		}
 	}

@@ -65,21 +65,28 @@ func checkPublished(t *testing.T, s xrcelite.Sample, n uint32, generation uint64
 	}
 }
 
+// wantNoSession checks that answered traffic left no peer or session. The
+// request is counted before it is answered, so the count is not racy.
+func wantNoSession(t *testing.T, l *xrcelite.Listener, what string) {
+	t.Helper()
+	st := l.Stats()
+	if st.DatagramsReceived == 0 || st.Peer.IsValid() || st.ClientKey != 0 || st.LastSessionGeneration != 0 ||
+		st.SessionActive || st.SessionAttempts != 0 || !st.SessionStartedAt.IsZero() || !st.LastPeerPacketAt.IsZero() {
+		t.Fatalf("%s admitted a peer: %+v", what, st)
+	}
+}
+
 func TestListenerDiscovery(t *testing.T) {
 	l, port := startListener(t)
 	// The C client must find the listener's address and port in INFO.
 	runClient(t, "-w", "2000", "discover", "127.0.0.1", port)
-	if st := l.Stats(); st != (xrcelite.Stats{}) {
-		t.Fatalf("discovery admitted a peer: %+v", st)
-	}
+	wantNoSession(t, l, "discovery")
 }
 
 func TestListenerPublish(t *testing.T) {
 	l, port := startListener(t)
 	runClient(t, "-w", "2000", "ping", "127.0.0.1", port)
-	if st := l.Stats(); st != (xrcelite.Stats{}) {
-		t.Fatalf("ping admitted a peer: %+v", st)
-	}
+	wantNoSession(t, l, "ping")
 	runClient(t, "-w", "2000", "sync", "127.0.0.1", port)
 	if g := l.Stats().LastSessionGeneration; g != 1 {
 		t.Fatalf("generation after sync: %d", g)

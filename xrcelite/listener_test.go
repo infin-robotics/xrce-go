@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,25 +139,26 @@ func TestObjects(t *testing.T) {
 
 	o := objects{}
 	for i, c := range []struct {
-		id   uint16
-		e    *xrce.Entity
-		want xrce.Status
+		id     uint16
+		e      *xrce.Entity
+		want   xrce.Status
+		reason Reason
 	}{
-		{topic, entity(xrce.Topic, xrce.Binary, participant, "a"), xrce.UnknownReference},
-		{participant, entity(xrce.Participant, xrce.XML, 0, "<dds/>"), xrce.OK},
-		{topic, entity(xrce.Topic, xrce.Binary, participant, "a"), xrce.OK},
-		{publisher, entity(xrce.Publisher, xrce.Binary, participant, ""), xrce.OK},
-		{writer, w, xrce.OK},
-		{topic, entity(xrce.Topic, xrce.Binary, participant, "b"), xrce.AlreadyExists},
-		{topic, invalid, xrce.InvalidData},
-		{topic, reuse, xrce.OKMatched},
-		{topic, mismatch, xrce.Mismatch},
-		{0x21, entity(xrce.Participant, xrce.Reference, 0, "px4_participant"), xrce.UnknownReference},
-		{0x22, entity(xrce.Topic, xrce.XML, participant, "<topic/>"), xrce.Incompatible},
-		{0x27, entity(xrce.Requester, xrce.Binary, participant, ""), xrce.Incompatible},
+		{topic, entity(xrce.Topic, xrce.Binary, participant, "a"), xrce.UnknownReference, ReasonReference},
+		{participant, entity(xrce.Participant, xrce.XML, 0, "<dds/>"), xrce.OK, 0},
+		{topic, entity(xrce.Topic, xrce.Binary, participant, "a"), xrce.OK, 0},
+		{publisher, entity(xrce.Publisher, xrce.Binary, participant, ""), xrce.OK, 0},
+		{writer, w, xrce.OK, 0},
+		{topic, entity(xrce.Topic, xrce.Binary, participant, "b"), xrce.AlreadyExists, ReasonExists},
+		{topic, invalid, xrce.InvalidData, ReasonInvalid},
+		{topic, reuse, xrce.OKMatched, 0},
+		{topic, mismatch, xrce.Mismatch, ReasonMismatch},
+		{0x21, entity(xrce.Participant, xrce.Reference, 0, "px4_participant"), xrce.UnknownReference, ReasonRepresentation},
+		{0x22, entity(xrce.Topic, xrce.XML, participant, "<topic/>"), xrce.Incompatible, ReasonRepresentation},
+		{0x27, entity(xrce.Requester, xrce.Binary, participant, ""), xrce.Incompatible, ReasonUnsupported},
 	} {
-		if got := o.create(c.id, c.e); got != c.want {
-			t.Fatalf("create %d (%04x): status %#x, want %#x", i, c.id, got, c.want)
+		if got, reason := o.create(c.id, c.e, nil); got != c.want || reason != c.reason {
+			t.Fatalf("create %d (%04x): status %#x reason %d, want %#x %d", i, c.id, got, reason, c.want, c.reason)
 		}
 	}
 
@@ -167,10 +169,14 @@ func TestObjects(t *testing.T) {
 	// Replacing the topic deletes the writer created for it.
 	replacement := entity(xrce.Topic, xrce.Binary, participant, "b")
 	replacement.Replace = true
-	if got := o.create(topic, replacement); got != xrce.OK || o[writer] != nil || o[publisher] == nil {
-		t.Fatalf("replace: status %#x, objects %v", got, o)
+	var gone []uint16
+	record := func(id uint16, _ *xrce.Entity) { gone = append(gone, id) }
+	if got, _ := o.create(topic, replacement, record); got != xrce.OK || o[writer] != nil || o[publisher] == nil ||
+		!slices.Equal(gone, []uint16{topic, writer}) {
+		t.Fatalf("replace: status %#x, objects %v, gone %x", got, o, gone)
 	}
-	if !o.remove(participant) || len(o) != 0 || o.remove(participant) {
+	gone = nil
+	if !o.remove(participant, record) || len(o) != 0 || o.remove(participant, nil) || len(gone) != 3 || gone[0] != participant {
 		t.Fatalf("objects after deleting the participant: %v", o)
 	}
 }

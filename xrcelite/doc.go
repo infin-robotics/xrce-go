@@ -75,6 +75,26 @@
 // up to 256 additional operation results pending. Beyond that it continues
 // processing requests but drops further results until space is available.
 //
+// # Observability
+//
+// [Listener.Stats] returns a coherent snapshot of counters, gauges and the
+// latest session. Every sample from a known writer is counted once:
+// SamplesReceived is always SamplesDelivered + QueueDepth + DroppedFull +
+// DiscardedOnStop. [Listener.Writers] lists the current session's data
+// writers, including silent ones, with per-writer counters that survive a
+// matching reuse but not a replacement. A [Sample] carries the WriterID to
+// join the two. Both may be called from any goroutine at any time.
+//
+// [WithDiagnostics] reports typed events on a channel the caller owns:
+// session handshakes and changes, entity changes, rejected requests with
+// the [xrce.Status] and a [Reason], ignored datagrams, out-of-order input,
+// and the reply window and sample queue as they fill and recover. Sends
+// never block; a full channel loses the event and counts it. Nothing is
+// sent for successful samples, datagrams or heartbeats, nothing contains
+// properties or payloads. [Stopped] is the last event when the listener
+// stops, and nothing is sent after Close returns. The channel is never
+// closed.
+//
 // # Shutdown and errors
 //
 // [Listener.Close] closes the socket and any discovery sockets, waits for
