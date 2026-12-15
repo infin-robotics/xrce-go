@@ -56,7 +56,7 @@ const heartbeatPeriod = 100 * time.Millisecond
 // On ErrWindowFull, keep the result and retry after processing an ACKNACK;
 // do not execute the operation again. Other errors invalidate the request.
 func (s *Session) Complete(now time.Time, r Request, result Status) ([]byte, error) {
-	t, err := s.take(r)
+	t, err := s.receiptOf(r)
 	if err != nil {
 		return nil, err
 	}
@@ -94,14 +94,14 @@ func (s *Session) Complete(now time.Time, r Request, result Status) ([]byte, err
 // The client learns nothing of the result. Release uses no output sequence
 // number, so it cannot fail with ErrWindowFull.
 func (s *Session) Release(r Request) error {
-	t, err := s.take(r)
+	t, err := s.receiptOf(r)
 	if err == nil {
 		t.client = nil
 	}
 	return err
 }
 
-func (s *Session) take(r Request) (*receipt, error) {
+func (s *Session) receiptOf(r Request) (*receipt, error) {
 	t := r.receipt
 	if t == nil || t.client == nil || t.client != s.client {
 		return nil, ErrRequest
