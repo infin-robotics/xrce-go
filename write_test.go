@@ -5,12 +5,12 @@ import (
 )
 
 // FORMAT_DATA, little endian: request 0x0012 writes aabbcc with writer 0x0015.
-const write = "0701070000120015aabbcc"
+const formatDataWrite = "0701070000120015aabbcc"
 
 // §8.3.5.8: the agent responds to WRITE_DATA with STATUS, also on success.
 func TestWriteStatus(t *testing.T) {
 	s := openSession(t)
-	r := receive(t, s, "81010000"+write).Requests[0]
+	r := receive(t, s, "81010000"+formatDataWrite).Requests[0]
 	p, err := s.Complete(now, r, OK)
 	if err != nil {
 		t.Fatal(err)
@@ -20,7 +20,7 @@ func TestWriteStatus(t *testing.T) {
 		t.Fatal("best-effort status kept for retransmission")
 	}
 
-	r = receive(t, s, "81800000"+write).Requests[0]
+	r = receive(t, s, "81800000"+formatDataWrite).Requests[0]
 	p, err = s.Complete(now, r, OK)
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ func TestWriteStatus(t *testing.T) {
 // A driver may deliberately leave a request unanswered.
 func TestRelease(t *testing.T) {
 	s := openSession(t)
-	r := receive(t, s, "81010000"+write).Requests[0]
+	r := receive(t, s, "81010000"+formatDataWrite).Requests[0]
 	if err := s.Release(r); err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +48,11 @@ func TestRelease(t *testing.T) {
 		t.Fatalf("foreign request: %v", err)
 	}
 	// Releasing a reliable request uses no output sequence number.
-	r = receive(t, s, "81800000"+write).Requests[0]
+	r = receive(t, s, "81800000"+formatDataWrite).Requests[0]
 	if err := s.Release(r); err != nil || !s.Deadline().IsZero() {
 		t.Fatal(err)
 	}
-	r = receive(t, s, "81800100"+write).Requests[0]
+	r = receive(t, s, "81800100"+formatDataWrite).Requests[0]
 	p, err := s.Complete(now, r, InvalidData)
 	if err != nil {
 		t.Fatal(err)

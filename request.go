@@ -17,7 +17,11 @@ type Request struct {
 	Kind       Operation
 	Entity     *Entity   // Create
 	Read       *ReadSpec // ReadData
-	Data       []byte    // WriteData: unencapsulated FORMAT_DATA bytes
+	// Data is the unencapsulated sample of a FormatData write, sharing
+	// Write.Bytes. It is nil for other formats: decode those with
+	// [DataRepresentation.Samples].
+	Data  []byte
+	Write *DataRepresentation // WriteData, in every format
 
 	receipt *receipt
 }
@@ -121,10 +125,12 @@ func parseRequest(now time.Time, stream byte, m submessage) (Request, error) {
 	case ReadData:
 		r.Read, err = parseRead(p[4:], r.Order)
 	case WriteData:
-		if m.flags&0x0e != 0 {
-			return Request{}, ErrMalformed
+		// An invalid representation is the driver's InvalidData result
+		// (§7.8.4.1), not a reason to drop the message.
+		r.Write = &DataRepresentation{Format: DataFormat(m.flags & 0x0e), Order: r.Order, Bytes: bytes.Clone(p[4:])}
+		if r.Write.Format == FormatData {
+			r.Data = r.Write.Bytes
 		}
-		r.Data = bytes.Clone(p[4:])
 	default:
 		return Request{}, fmt.Errorf("%w: unexpected stream submessage %d", ErrMalformed, m.kind)
 	}

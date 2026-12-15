@@ -321,6 +321,9 @@ func (r *receiver) apply(req xrce.Request) xrce.Status {
 		}
 	case xrce.WriteData:
 		if w, ok := r.objects[req.Object]; ok && w.Kind == xrce.DataWriter {
+			if req.Write.Format != xrce.FormatData {
+				return refuse(req.Write)
+			}
 			t := r.objects[w.TopicID]
 			r.l.admit(Sample{
 				Topic:             t.TopicName,
@@ -333,6 +336,17 @@ func (r *receiver) apply(req xrce.Request) xrce.Status {
 		}
 	}
 	return xrce.UnknownReference
+}
+
+// refuse answers a write in a format other than FORMAT_DATA. Without data
+// types the listener cannot delimit samples in a sequence, and a Sample
+// cannot carry instance state, so it never queues these: a disposal or
+// unregistration must not look like a written value.
+func refuse(d *xrce.DataRepresentation) xrce.Status {
+	if _, err := d.Samples(nil); errors.Is(err, xrce.ErrMalformed) {
+		return xrce.InvalidData
+	}
+	return xrce.Incompatible
 }
 
 // complete reports a result, keeping statuses in order behind any that are
