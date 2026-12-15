@@ -94,7 +94,11 @@ func TestListenOnKeepsRefusedSocket(t *testing.T) {
 }
 
 func entity(kind byte, format byte, parent uint16, representation string) *xrce.Entity {
-	return &xrce.Entity{Kind: kind, Format: format, Parent: parent, Representation: []byte(representation)}
+	e := &xrce.Entity{Kind: kind, Format: format, Parent: parent, Representation: []byte(representation)}
+	if kind == xrce.Topic && format == xrce.Binary {
+		e.Topic = &xrce.TopicBinary{Name: representation}
+	}
+	return e
 }
 
 func TestObjects(t *testing.T) {
@@ -103,6 +107,10 @@ func TestObjects(t *testing.T) {
 	w.TopicID = topic
 	reuse := entity(xrce.Topic, xrce.Binary, participant, "a")
 	reuse.Reuse = true
+	// Same decoded fields, different CDR padding or byte order.
+	reuse.Representation = []byte("different encoding")
+	invalid := entity(xrce.Topic, xrce.Binary, participant, "bad")
+	invalid.Invalid, invalid.Replace = true, true
 	mismatch := entity(xrce.Topic, xrce.Binary, participant, "b")
 	mismatch.Reuse = true
 
@@ -118,6 +126,7 @@ func TestObjects(t *testing.T) {
 		{publisher, entity(xrce.Publisher, xrce.Binary, participant, ""), xrce.OK},
 		{writer, w, xrce.OK},
 		{topic, entity(xrce.Topic, xrce.Binary, participant, "b"), xrce.AlreadyExists},
+		{topic, invalid, xrce.InvalidData},
 		{topic, reuse, xrce.OKMatched},
 		{topic, mismatch, xrce.Mismatch},
 		{0x21, entity(xrce.Participant, xrce.Reference, 0, "px4_participant"), xrce.UnknownReference},
@@ -127,6 +136,10 @@ func TestObjects(t *testing.T) {
 		if got := o.create(c.id, c.e); got != c.want {
 			t.Fatalf("create %d (%04x): status %#x, want %#x", i, c.id, got, c.want)
 		}
+	}
+
+	if o[writer] != w {
+		t.Fatal("a refused replacement or a matching reuse removed the writer")
 	}
 
 	// Replacing the topic deletes the writer created for it.

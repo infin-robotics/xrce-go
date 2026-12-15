@@ -9,11 +9,12 @@ type objects map[uint16]*xrce.Entity
 // create applies DDS-XRCE reuse and replace semantics. A refused request
 // leaves any existing object in place.
 func (o objects) create(id uint16, e *xrce.Entity) xrce.Status {
+	if e.Invalid {
+		return xrce.InvalidData
+	}
 	if old, ok := o[id]; ok {
-		same := old.Format == e.Format && old.Parent == e.Parent && old.Domain == e.Domain &&
-			string(old.Representation) == string(e.Representation)
 		switch {
-		case e.Reuse && same:
+		case e.Reuse && old.Matches(e):
 			return xrce.OKMatched
 		case !e.Replace && e.Reuse:
 			return xrce.Mismatch
