@@ -13,8 +13,9 @@
 //
 // # Peers
 //
-// The listener neither waits for nor contacts a client. The first client to
-// create a session is admitted, and its IP address and client key are pinned
+// The listener refuses non-empty CREATE_CLIENT properties with an
+// incompatible status. It cannot negotiate optional client features.
+// The first client to create a session is admitted. Its IP and key are pinned
 // for the life of the listener. Datagrams from other IP addresses are
 // ignored. From the pinned IP address on another port, the listener answers
 // agent discovery and accepts only a new session handshake with the pinned

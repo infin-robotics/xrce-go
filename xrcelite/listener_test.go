@@ -101,6 +101,28 @@ func entity(kind byte, format byte, parent uint16, representation string) *xrce.
 	return e
 }
 
+func TestRefuseUnsupportedClientProperties(t *testing.T) {
+	l, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	to := addrPort(l.LocalAddr())
+	first := udpAt(t, "udp4", "127.0.0.1:0")
+	second := udpAt(t, "udp4", "127.0.0.1:0")
+	// CREATE_CLIENT with shared memory requested (uxr_sm=1).
+	const request = "8000000000012800585243450100010f1234567881010000" +
+		"01000000070000007578725f736d0000020000003100fc01"
+	refused := hexBytes("8100000004010b008600585243450100000000")
+	wantReply(t, exchange(t, first, to, request, answered), refused)
+	if l.Stats().LastSessionGeneration != 0 {
+		t.Fatal("admitted an unsupported client")
+	}
+	wantReply(t, exchange(t, first, to, helloRequest, answered), hexBytes(helloReply))
+	wantReply(t, exchange(t, second, to, request, answered), refused)
+	wantReply(t, exchange(t, first, to, sessionPing, answered), hexBytes(sessionPong))
+}
+
 func TestObjects(t *testing.T) {
 	const participant, topic, publisher, writer = 0x11, 0x12, 0x13, 0x15
 	w := entity(xrce.DataWriter, xrce.Binary, publisher, "w")

@@ -248,6 +248,16 @@ func (r *receiver) run() error {
 	}
 }
 
+// receive applies the same admission policy to new and returning clients.
+// This listener cannot honour optional facilities such as shared memory.
+func receive(s *xrce.Session, now time.Time, p []byte) (xrce.Batch, error) {
+	out, err := s.Receive(now, p)
+	if out.Admission != nil {
+		return s.Admit(out.Admission, xrce.Incompatible)
+	}
+	return out, err
+}
+
 func (r *receiver) datagram(now time.Time, p []byte, from net.Addr) error {
 	u, ok := from.(*net.UDPAddr)
 	if !ok {
@@ -268,7 +278,7 @@ func (r *receiver) datagram(now time.Time, p []byte, from net.Addr) error {
 		// pinned port after the session ended. Trying the handshake on a
 		// fresh session leaves the current one untouched if it is refused.
 		probe := new(xrce.Session)
-		out, err := probe.Receive(now, p)
+		out, err := receive(probe, now, p)
 		switch {
 		case err == nil && out.Change == xrce.Started:
 			if probe.Client().Key != r.key {
@@ -284,7 +294,7 @@ func (r *receiver) datagram(now time.Time, p []byte, from net.Addr) error {
 		// The ended session still answers a retried DELETE.
 	}
 	before := r.session.Client()
-	out, err := r.session.Receive(now, p)
+	out, err := receive(r.session, now, p)
 	if err != nil {
 		return nil
 	}
