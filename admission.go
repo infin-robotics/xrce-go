@@ -33,13 +33,17 @@ func (s *Session) Admit(a *Admission, result Status) (Batch, error) {
 		return Batch{}, ErrRequest
 	}
 	a.ticket.session = nil
-	if result == OK && s.client != nil && s.client.Key != a.Client.Key {
-		result = Denied
-	}
+	cause := NoCause
 	if result != OK {
-		return reply(agentStatus(a.Client, result)), nil
+		cause = CauseDriver
+	} else if s.client != nil && s.client.Key != a.Client.Key {
+		result, cause = Denied, CauseClient
 	}
-	return s.accept(a.Client), nil
+	// Only major version 1 reaches consent.
+	if result != OK {
+		return reply(agentStatus(a.Client, result)).handshake(a.Client, 1, result, cause), nil
+	}
+	return s.accept(a.Client).handshake(a.Client, 1, OK, NoCause), nil
 }
 
 // clientRequest is a decoded CLIENT_Representation.

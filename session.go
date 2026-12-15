@@ -47,13 +47,14 @@ const (
 // Requests in order and pass their results to [Session.Complete]. A stream
 // ACK in Packets confirms receipt, not success. A retransmission may have
 // packets but no requests. A CREATE_CLIENT with properties yields an
-// Admission for [Session.Admit] instead of a reply. The driver owns all
-// returned bytes.
+// Admission for [Session.Admit] instead of a reply. Event observes the
+// protocol decision. The driver owns all returned bytes.
 type Batch struct {
 	Change    Change
 	Packets   [][]byte
 	Requests  []Request
 	Admission *Admission
+	Event     Event
 }
 
 func reply(packet []byte) Batch { return Batch{Packets: [][]byte{packet}} }
@@ -86,15 +87,25 @@ func (s *Session) stream(now time.Time, h header, body []byte) (Batch, error) {
 	if h.stream >= 0x80 {
 		return s.reliable(now, h, body)
 	}
-	if s.seen[h.stream] && int16(h.seq-s.best[h.stream]) <= 0 {
-		return Batch{}, nil
+	last := s.best[h.stream]
+	if s.seen[h.stream] {
+		switch d := int16(h.seq - last); {
+		case d == 0:
+			return Batch{}.observe(EventDuplicate, h.stream, h.seq, last+1), nil
+		case d < 0:
+			return Batch{}.observe(EventOld, h.stream, h.seq, last+1), nil
+		}
 	}
 	ops, err := requests(now, h.stream, body)
 	if err != nil {
 		return Batch{}, err
 	}
+	out := Batch{Requests: ops}
+	if s.seen[h.stream] && h.seq != last+1 {
+		out = out.observe(EventGap, h.stream, h.seq, last+1)
+	}
 	s.best[h.stream], s.seen[h.stream] = h.seq, true
-	return Batch{Requests: ops}, nil
+	return out, nil
 }
 
 func (s *Session) control(now time.Time, h header, body []byte, active bool) (Batch, error) {
@@ -131,18 +142,23 @@ func (s *Session) control(now time.Time, h header, body []byte, active bool) (Ba
 	if m.kind == reset && len(p) == 0 {
 		c := *s.client
 		*s = Session{client: &c}
-		return Batch{Change: Started}, nil
+		return Batch{Change: Started, Event: Event{Kind: EventReset}}, nil
 	}
 	if m.kind == ackNack && len(p) == 5 && p[4] >= 0x80 {
 		if p[4] != 0x80 {
 			return Batch{}, nil
 		}
-		return s.output.repair(m.order().Uint16(p), big.Uint16(p[2:]))
+		first, expected := m.order().Uint16(p), s.output.first
+		out, err := s.output.repair(first, big.Uint16(p[2:]))
+		if err != nil {
+			return out, err
+		}
+		return out.observe(EventAckNack, 0x80, first, expected), nil
 	}
 	if m.kind == heartbeat && len(p) == 5 && p[4] >= 0x80 {
-		r := s.input(p[4])
-		r.announce(m.order().Uint16(p[2:]))
-		return reply(r.ack(*s.client, p[4])), nil
+		r, last := s.input(p[4]), m.order().Uint16(p[2:])
+		r.announce(last)
+		return reply(r.ack(*s.client, p[4])).observe(EventHeartbeat, p[4], last, r.next), nil
 	}
 	if m.kind == timestamp && len(p) == 8 {
 		order := m.order()
@@ -156,7 +172,7 @@ func (s *Session) control(now time.Time, h header, body []byte, active bool) (Ba
 		copy(b[8:16], b[:8])
 		little.PutUint32(b[16:], order.Uint32(p))
 		little.PutUint32(b[20:], order.Uint32(p[4:]))
-		return reply(h.packet(timestampReply, b[:])), nil
+		return Batch{Packets: [][]byte{h.packet(timestampReply, b[:])}, Event: Event{Kind: EventTimeSync}}, nil
 	}
 	return Batch{}, ErrMalformed
 }
@@ -173,21 +189,26 @@ func (s *Session) connect(h header, m submessage, whole []byte) (Batch, error) {
 		return Batch{}, ErrMalformed
 	}
 	var result Status
+	var cause Cause
 	switch {
-	case !r.cookie || c.Key == 0:
-		result = InvalidData
-	case r.major != 1 || c.MTU != 0 && c.MTU < 36:
-		result = Incompatible
+	case !r.cookie:
+		result, cause = InvalidData, CauseCookie
+	case c.Key == 0:
+		result, cause = InvalidData, CauseKey
+	case r.major != 1:
+		result, cause = Incompatible, CauseVersion
+	case c.MTU != 0 && c.MTU < 36:
+		result, cause = Incompatible, CauseMTU
 	case s.client != nil && s.client.Key != c.Key:
-		result = Denied
+		result, cause = Denied, CauseClient
 	case len(r.Properties) > 0:
 		// Properties may carry credentials or options: only the driver can accept them.
 		r.ticket.session = s
 		return Batch{Admission: &r.Admission}, nil
 	default:
-		return s.accept(c), nil
+		return s.accept(c).handshake(c, r.major, OK, NoCause), nil
 	}
-	return reply(agentStatus(c, result)), nil
+	return reply(agentStatus(c, result)).handshake(c, r.major, result, cause), nil
 }
 
 // accept creates the session, unless the same key and session ID are

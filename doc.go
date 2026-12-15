@@ -21,6 +21,8 @@
 // A session answers agent queries, time sync, reset and teardown. If a client
 // proposes non-empty properties, inspect [Batch.Admission] and call
 // [Session.Admit] before continuing. No properties means automatic admission.
+// [Batch.Event] observes handshake, ordering and repair decisions for logs
+// and counters, and [Session.WindowFull] reports reply backpressure.
 //
 // CREATE and DELETE describe changes for the driver to apply. [Entity]
 // decodes Micro XRCE-DDS binary representations. For clients using the

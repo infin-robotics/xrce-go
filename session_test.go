@@ -115,7 +115,7 @@ func FuzzReceive(f *testing.F) {
 		if !bytes.Equal(packet, before) {
 			t.Fatal("input mutated")
 		}
-		if err != nil && (len(out.Requests) > 0 || len(out.Packets) > 0 || out.Change != Unchanged) {
+		if err != nil && (len(out.Requests) > 0 || len(out.Packets) > 0 || out.Change != Unchanged || out.Event != (Event{})) {
 			t.Fatal("partial delivery")
 		}
 		for _, r := range out.Requests {

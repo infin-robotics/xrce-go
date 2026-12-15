@@ -61,13 +61,16 @@ func (s *Session) reliable(now time.Time, h header, body []byte) (Batch, error) 
 			return Batch{}, err
 		}
 		r.announce(h.seq)
-		if h.seq-r.next < window && s.buffered+len(body) <= maxBuffered {
-			if _, ok := r.pending[h.seq]; !ok {
-				r.pending[h.seq] = arrival{now, bytes.Clone(body)}
-				s.buffered += len(body)
-			}
+		kind := EventGap
+		if d := h.seq - r.next; d >= 0x8000 {
+			kind = EventOld
+		} else if _, ok := r.pending[h.seq]; ok {
+			kind = EventDuplicate
+		} else if d < window && s.buffered+len(body) <= maxBuffered {
+			r.pending[h.seq] = arrival{now, bytes.Clone(body)}
+			s.buffered += len(body)
 		}
-		return reply(r.ack(*s.client, h.stream)), nil
+		return reply(r.ack(*s.client, h.stream)).observe(kind, h.stream, h.seq, r.next), nil
 	}
 	var out Batch
 	for {
