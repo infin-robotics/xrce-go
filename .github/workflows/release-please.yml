@@ -1,8 +1,8 @@
 name: Release Please
 
-# Manual until the repository has a RELEASE_PLEASE_TOKEN secret; then add the
-# push trigger for main used by sibling repositories.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
