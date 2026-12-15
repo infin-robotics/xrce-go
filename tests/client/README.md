@@ -22,6 +22,7 @@ downloads pinned source archives from GitHub and checks their SHA-256 hashes.
 ```text
 xrce-test-client [options] ping|sync|publish HOST PORT
 
+  -r           also set up a data reader and replier (publish only)
   -k KEY       nonzero 32-bit client key (default 0x12345678)
   -t TOPIC     topic name (default rt/xrce_go/sample)
   -n COUNT     samples to publish, 1-1000000 (default 10)
@@ -46,7 +47,10 @@ xrce-test-client [options] ping|sync|publish HOST PORT
 
   It waits `-w` ms for all four statuses. Then it writes `COUNT` samples
   as `WRITE_DATA` on best-effort output stream 1, `-i` ms apart, and
-  deletes the session.
+  deletes the session. With `-r`, before publishing it also creates a
+  subscriber, data reader and replier, checks their creation statuses and
+  waits for reliable delivery of both `READ_DATA` requests. It does not
+  expect any samples or service requests back.
 
 The session ID is always 0x81. Each create or delete attempt waits about 1 s
 for the agent's status, the upstream default. Restarting with the same `-k`

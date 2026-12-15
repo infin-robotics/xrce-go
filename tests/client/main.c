@@ -51,6 +51,7 @@ static const char usage_text[] =
         "  -i MS        interval between samples (default 10)\n"
         "  -a ATTEMPTS  attempts to ping, create and delete the session, 1-255 (default 3)\n"
         "  -w MS        timeout for each ping attempt, entity status and time sync (default 1000)\n"
+        "  -r           also set up a data reader and replier (publish only)\n"
         "  -h           show this help\n";
 
 struct options
@@ -64,6 +65,7 @@ struct options
     int interval_ms;
     uint8_t attempts;
     int timeout_ms;
+    bool readers;
 };
 
 static void fail(
@@ -133,7 +135,7 @@ static int parse_options(
     unsigned long v;
     int c;
     opterr = 0;
-    while ((c = getopt(argc, argv, ":k:t:n:i:a:w:h")) != -1)
+    while ((c = getopt(argc, argv, ":k:t:n:i:a:w:rh")) != -1)
     {
         switch (c)
         {
@@ -179,6 +181,9 @@ static int parse_options(
                 }
                 opt->timeout_ms = (int) v;
                 break;
+            case 'r':
+                opt->readers = true;
+                break;
             case 'h':
                 fputs(usage_text, stdout);
                 return EXIT_SUCCESS;
@@ -201,6 +206,10 @@ static int parse_options(
             strcmp(opt->command, "publish") != 0)
     {
         return usage_error("unknown command %s", opt->command);
+    }
+    if (opt->readers && strcmp(opt->command, "publish") != 0)
+    {
+        return usage_error("-r requires publish");
     }
     struct in_addr addr;
     if (inet_pton(AF_INET, opt->host, &addr) != 1)
@@ -289,6 +298,51 @@ static bool serialize_sample(
     return !ub->error;
 }
 
+// Exercise the control traffic for a client that also subscribes and
+// offers a service. The agent need not send any application data back.
+static bool setup_readers(
+        uxrSession* session,
+        uxrStreamId out,
+        uxrStreamId in,
+        uxrObjectId participant,
+        uxrObjectId topic,
+        uxrQoS_t qos,
+        int timeout_ms)
+{
+    uxrObjectId subscriber = uxr_object_id(1, UXR_SUBSCRIBER_ID);
+    uxrObjectId reader = uxr_object_id(1, UXR_DATAREADER_ID);
+    uxrObjectId replier = uxr_object_id(1, UXR_REPLIER_ID);
+    uint16_t requests[3];
+    requests[0] = uxr_buffer_create_subscriber_bin(session, out, subscriber, participant, UXR_REPLACE);
+    requests[1] = uxr_buffer_create_datareader_bin(session, out, reader, subscriber, topic, qos, UXR_REPLACE);
+    qos.durability = UXR_DURABILITY_PERSISTENT;
+    qos.reliability = UXR_RELIABILITY_RELIABLE;
+    requests[2] = uxr_buffer_create_replier_bin(session, out, replier, participant,
+                    "echo", TYPE_NAME, TYPE_NAME, "rq/echoRequest", "rr/echoReply", qos, UXR_REPLACE);
+    uint8_t status[3];
+    if (requests[0] == UXR_INVALID_REQUEST_ID || requests[1] == UXR_INVALID_REQUEST_ID ||
+            requests[2] == UXR_INVALID_REQUEST_ID)
+    {
+        fail("create readers: request does not fit the reliable stream");
+        return false;
+    }
+    if (!uxr_run_session_until_all_status(session, timeout_ms, requests, status, 3))
+    {
+        fail("create readers: subscriber=%s datareader=%s replier=%s", describe_status(status[0]),
+                describe_status(status[1]), describe_status(status[2]));
+        return false;
+    }
+    uxrDeliveryControl control = {.max_samples = UXR_MAX_SAMPLES_UNLIMITED};
+    if (uxr_buffer_request_data(session, out, reader, in, &control) == UXR_INVALID_REQUEST_ID ||
+            uxr_buffer_request_data(session, out, replier, in, &control) == UXR_INVALID_REQUEST_ID ||
+            !uxr_run_session_until_confirm_delivery(session, timeout_ms))
+    {
+        fail("READ_DATA: delivery not confirmed");
+        return false;
+    }
+    return true;
+}
+
 static int run_publish(
         uxrSession* session,
         const struct options* opt)
@@ -302,7 +356,7 @@ static int run_publish(
     uxrStreamId best_effort_out = uxr_create_output_best_effort_stream(session, best_effort_out_buffer,
                     STREAM_BUFFER_SIZE);
     (void) uxr_create_input_reliable_stream(session, reliable_in_buffer, STREAM_BUFFER_SIZE, STREAM_HISTORY);
-    (void) uxr_create_input_best_effort_stream(session);
+    uxrStreamId best_effort_in = uxr_create_input_best_effort_stream(session);
 
     uxrObjectId participant_id = uxr_object_id(0x01, UXR_PARTICIPANT_ID);
     uxrObjectId topic_id = uxr_object_id(0x01, UXR_TOPIC_ID);
@@ -347,6 +401,12 @@ static int run_publish(
         return EXIT_FAILURE;
     }
     printf("entities created topic=%s type=%s\n", opt->topic, TYPE_NAME);
+
+    if (opt->readers && !setup_readers(session, reliable_out, best_effort_in, participant_id, topic_id, qos,
+                    opt->timeout_ms))
+    {
+        return EXIT_FAILURE;
+    }
 
     for (uint32_t sequence = 1; sequence <= opt->count; ++sequence)
     {

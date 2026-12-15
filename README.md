@@ -19,7 +19,19 @@ with the actual result of each operation. `Deadline` tells you when to call
 
 See the [runnable example](example_test.go) and [package documentation][go-reference]
 for the driver contract and supported profile. The API is experimental.
-The higher-level `xrcelite` UDP listener for [PX4][px4] is not implemented yet.
+
+## xrcelite
+
+```go
+import "github.com/infin-robotics/xrce-go/xrcelite"
+```
+
+`xrcelite` serves one [PX4][px4] `uxrce_dds_client` over UDP on top of the
+core session. `Listen` binds the agent port, and `Next` returns each
+published sample with its topic, type name and raw payload. It sets up the
+session and entities PX4 asks for, but sends no data to the vehicle. See the
+[example](xrcelite/example_test.go) and [package documentation][xrcelite-reference]
+for peer admission, queueing and shutdown.
 
 ## Testing
 
@@ -31,8 +43,9 @@ go test -race -tags=interop ./...
 Requires Go 1.25 or later. The `interop` tag builds
 [`xrce-test-client`](tests/client) from the pinned eProsima Micro XRCE-DDS
 Client sources, which also needs CMake, a C compiler and network access. It
-exercises the Go core over loopback UDP, including recovery from a lost
-reliable reply. The library itself does not use cgo.
+exercises the Go core and `xrcelite` over loopback UDP, including recovery
+from a lost reliable reply, client restarts and a stalled consumer. The
+library itself does not use cgo.
 
 ## Licence
 
@@ -46,3 +59,4 @@ Apache-2.0. See [LICENSE](LICENSE).
 [px4]: https://docs.px4.io/main/en/middleware/uxrce_dds.html
 [reference-badge]: https://pkg.go.dev/badge/github.com/infin-robotics/xrce-go.svg
 [spec]: https://www.omg.org/spec/DDS-XRCE/
+[xrcelite-reference]: https://pkg.go.dev/github.com/infin-robotics/xrce-go/xrcelite

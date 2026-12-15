@@ -1,0 +1,141 @@
+package xrcelite
+
+import (
+	"context"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/infin-robotics/xrce-go"
+)
+
+func listen(t *testing.T) *Listener {
+	t.Helper()
+	l, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+func TestNextWaitsUntilCancelledOrClosed(t *testing.T) {
+	l := listen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := l.Next(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := l.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed out: %v", err)
+	}
+
+	// Cancelling a wait leaves the listener running.
+	l.admit(Sample{Topic: "a"})
+	if s, err := l.Next(context.Background()); err != nil || s.Topic != "a" {
+		t.Fatalf("after cancellation: %+v, %v", s, err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.Next(context.Background())
+		done <- err
+	}()
+	for range 2 {
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-done; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Next during Close: %v", err)
+	}
+}
+
+func TestQueueKeepsOldestAndCloseDiscards(t *testing.T) {
+	l := listen(t)
+	for i := range queueCapacity + 3 {
+		l.admit(Sample{SessionGeneration: uint64(i)})
+	}
+	for want := range uint64(2) {
+		if s, err := l.Next(context.Background()); err != nil || s.SessionGeneration != want {
+			t.Fatalf("sample %d: %+v, %v", want, s, err)
+		}
+	}
+	// Two slots are free again; the drops already counted stay counted.
+	l.admit(Sample{})
+	l.admit(Sample{})
+	l.admit(Sample{})
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st := l.Stats(); st.DroppedFull != 4 || st.DiscardedOnStop != queueCapacity {
+		t.Fatalf("stats: %+v", st)
+	}
+	if s, err := l.Next(context.Background()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Next after Close: %+v, %v", s, err)
+	}
+}
+
+func TestListenOnKeepsRefusedSocket(t *testing.T) {
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := ListenOn(conn); err == nil {
+		t.Fatal("accepted a connected socket")
+	}
+	if _, err := conn.Write([]byte{0}); err != nil {
+		t.Fatalf("refused socket was closed: %v", err)
+	}
+}
+
+func entity(kind byte, format byte, parent uint16, representation string) *xrce.Entity {
+	return &xrce.Entity{Kind: kind, Format: format, Parent: parent, Representation: []byte(representation)}
+}
+
+func TestObjects(t *testing.T) {
+	const participant, topic, publisher, writer = 0x11, 0x12, 0x13, 0x15
+	w := entity(xrce.DataWriter, xrce.Binary, publisher, "w")
+	w.TopicID = topic
+	reuse := entity(xrce.Topic, xrce.Binary, participant, "a")
+	reuse.Reuse = true
+	mismatch := entity(xrce.Topic, xrce.Binary, participant, "b")
+	mismatch.Reuse = true
+
+	o := objects{}
+	for i, c := range []struct {
+		id   uint16
+		e    *xrce.Entity
+		want xrce.Status
+	}{
+		{topic, entity(xrce.Topic, xrce.Binary, participant, "a"), xrce.UnknownReference},
+		{participant, entity(xrce.Participant, xrce.XML, 0, "<dds/>"), xrce.OK},
+		{topic, entity(xrce.Topic, xrce.Binary, participant, "a"), xrce.OK},
+		{publisher, entity(xrce.Publisher, xrce.Binary, participant, ""), xrce.OK},
+		{writer, w, xrce.OK},
+		{topic, entity(xrce.Topic, xrce.Binary, participant, "b"), xrce.AlreadyExists},
+		{topic, reuse, xrce.OKMatched},
+		{topic, mismatch, xrce.Mismatch},
+		{0x21, entity(xrce.Participant, xrce.Reference, 0, "px4_participant"), xrce.UnknownReference},
+		{0x22, entity(xrce.Topic, xrce.XML, participant, "<topic/>"), xrce.Incompatible},
+		{0x27, entity(xrce.Requester, xrce.Binary, participant, ""), xrce.Incompatible},
+	} {
+		if got := o.create(c.id, c.e); got != c.want {
+			t.Fatalf("create %d (%04x): status %#x, want %#x", i, c.id, got, c.want)
+		}
+	}
+
+	// Replacing the topic deletes the writer created for it.
+	replacement := entity(xrce.Topic, xrce.Binary, participant, "b")
+	replacement.Replace = true
+	if got := o.create(topic, replacement); got != xrce.OK || o[writer] != nil || o[publisher] == nil {
+		t.Fatalf("replace: status %#x, objects %v", got, o)
+	}
+	if !o.remove(participant) || len(o) != 0 || o.remove(participant) {
+		t.Fatalf("objects after deleting the participant: %v", o)
+	}
+}

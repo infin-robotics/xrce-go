@@ -204,9 +204,15 @@ type result struct {
 
 // startClient starts the client. wait reaps it and reports the result; a
 // client the test did not wait for is killed and reaped at cleanup.
-func startClient(t *testing.T, args ...string) (wait func() result) {
+func startClient(t *testing.T, args ...string) func() result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	return startClientContext(t, t.Context(), args...)
+}
+
+// Cancel parent to kill the client without sending a session DELETE.
+func startClientContext(t *testing.T, parent context.Context, args ...string) (wait func() result) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, clientPath, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
